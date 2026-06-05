@@ -9,4 +9,9 @@ int main()
 
   // TODO: Uncomment the code below to pass the first stage
   cout << "$ ";
+  string command;
+  cin >> command;
+  if(command =="xyz"){
+    cout << command << ": command not found" <<endl;
+  }
 }
