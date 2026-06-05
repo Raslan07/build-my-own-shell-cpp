@@ -23,7 +23,7 @@ int main()
     else if (command.substr(0, 5) == "type ")
     {
       if(command.substr(5) == "echo"){
-        cout << command.substr(5) << "  is a shell builtin" << endl;
+        cout << command.substr(5) << " is a shell builtin" << endl;
       }
       else if(command.substr(5) == "exit"){
         cout << command.substr(5) << " is a shell builtin" << endl;
