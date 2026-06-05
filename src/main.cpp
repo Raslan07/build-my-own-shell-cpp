@@ -20,6 +20,22 @@ int main()
     else if(command.substr(0,5) == "echo "){
       cout << command.substr(5) << endl;
     }
+    else if (command.substr(0, 5) == "type ")
+    {
+      if(command.substr(5) == "echo"){
+        cout << "builtin" << endl;
+      }
+      else if(command.substr(5) == "exit"){
+        cout << "builtin" << endl;
+      }
+      else if (command.substr(5) == "type")
+      {
+        cout << "builtin" << endl;
+      }
+      else{
+        cout << command.substr(5) << ": command not found" << endl;
+      }
+    }
     else{
       cout << command << ": command not found" << endl;
     }
