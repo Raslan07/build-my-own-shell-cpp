@@ -1,5 +1,6 @@
 #include <iostream>
 #include <string>
+
 using namespace std;
 int main()
 {
@@ -16,6 +17,11 @@ int main()
     if(command == "exit"){
       break;
     }
-    cout << command << ": command not found" << endl;
+    else if(command.substr(0,5) == "echo"){
+      cout << command.substr(5) << endl;
+    }
+    else{
+      cout << command << ": command not found" << endl;
+    }
   }
 }
