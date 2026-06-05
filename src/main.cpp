@@ -8,11 +8,14 @@ int main()
   cerr << std::unitbuf;
 
 
-  
+
   while(true){
     cout << "$ ";
     string command;
     getline(cin, command);
+    if(command == "exit"){
+      break;
+    }
     cout << command << ": command not found" << endl;
   }
 }
