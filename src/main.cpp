@@ -18,7 +18,9 @@ int main()
   unordered_set<string> builtins = {
       "echo",
       "exit",
-      "type"};
+      "type",
+      "pwd"
+  };
 
   while (true)
   {
