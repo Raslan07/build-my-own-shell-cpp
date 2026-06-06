@@ -62,22 +62,41 @@ int main()
     {
       break;
     }
-
+    
     vector<string> tokens;
-
-    stringstream inputStream(command);
-    string word;
-
-    while (inputStream >> word)
+    string current_argument;
+    bool insideQuote = false;
+    
+    for (char c : command)
     {
-      tokens.push_back(word);
+      if (c == '\'')
+      {
+        insideQuote = !insideQuote;
+      }
+      else if (c == ' ' && !insideQuote)
+      {
+        if (!current_argument.empty())
+        {
+          tokens.push_back(current_argument);
+          current_argument.clear();
+        }
+      }
+      else
+      {
+        current_argument += c;
+      }
     }
-
+    
+    if (!current_argument.empty())
+    {
+      tokens.push_back(current_argument);
+    }
+    
     if (tokens.empty())
     {
       continue;
     }
-
+    
     string cmd = tokens[0];
 
     if (cmd == "exit")
@@ -87,51 +106,18 @@ int main()
 
     else if (cmd == "echo")
     {
-      string target = command;
-      string current_argument = "";
-
-      bool insideQuote = false;
-      vector<string> arg;
-
-      for (char c : target)
-      {
-        if (c == '\'')
-        {
-          insideQuote = !insideQuote;
-        }
-        else if (c == ' ' && !insideQuote)
-        {
-          if (!current_argument.empty())
-          {
-            arg.push_back(current_argument);
-            current_argument.clear();
-          }
-        }
-        else
-        {
-          current_argument += c;
-        }
-      }
-
-      if (!current_argument.empty())
-      {
-        arg.push_back(current_argument);
-      }
-
-      // Skip "echo" and print the remaining arguments
-      for (size_t i = 1; i < arg.size(); i++)
+      for (size_t i = 1; i < tokens.size(); i++)
       {
         if (i > 1)
         {
           cout << " ";
         }
 
-        cout << arg[i];
+        cout << tokens[i];
       }
 
       cout << endl;
     }
-
     else if (cmd == "pwd")
     {
       cout << filesystem::current_path() << endl;
