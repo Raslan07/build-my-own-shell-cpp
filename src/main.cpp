@@ -19,7 +19,8 @@ int main()
       "echo",
       "exit",
       "type",
-      "pwd"
+      "pwd" , 
+      "cd"
   };
 
   while (true)
@@ -109,86 +110,33 @@ int main()
         }
       }
     }
-
-    else if (!builtins.contains(cmd))
+    else if (cmd == "cd")
     {
-      bool found = false;
+      string target;
 
-      char *path = getenv("PATH");
-
-      if (path == nullptr)
+      if (tokens.size() == 1)
       {
-        cout << cmd << ": not found" << endl;
-        continue;
+        target = getenv("HOME");
+      }
+      else if (tokens[1] == "~")
+      {
+        target = getenv("HOME");
+      }
+      else
+      {
+        target = tokens[1];
       }
 
-      string dir_stream = path;
-      stringstream ss(dir_stream);
-
-      string token;
-
-      while (getline(ss, token, ':'))
+      try
       {
-        // OLD:
-        // filesystem::path(token) / command
-
-        // NEW:
-        filesystem::path executablePath =
-            filesystem::path(token) / cmd;
-
-        string fullPath = executablePath.string();
-
-        if (filesystem::exists(executablePath) &&
-            access(fullPath.c_str(), X_OK) == 0)
-        {
-          pid_t pid = fork();
-
-          if (pid < 0)
-          {
-            cerr << "Failed to fork process" << endl;
-            exit(EXIT_FAILURE);
-          }
-
-          else if (pid == 0)
-          {
-            // OLD:
-            // vector<string> args;
-            //
-            // char *args[] = {
-            //     const_cast<char *>(args.c_str()),
-            //     nullptr
-            // };
-
-            // NEW:
-            vector<char *> argv;
-
-            for (string &arg : tokens)
-            {
-              argv.push_back(
-                  const_cast<char *>(arg.c_str()));
-            }
-
-            argv.push_back(nullptr);
-
-            execvp(fullPath.c_str(), argv.data());
-
-            cerr << "Failed to execute command" << endl;
-            exit(EXIT_FAILURE);
-          }
-          else
-          {
-            int status;
-            waitpid(pid, &status, 0);
-          }
-
-          found = true;
-          break;
-        }
+        filesystem::current_path(target);
       }
-
-      if (!found)
+      catch (...)
       {
-        cout << cmd << ": command not found" << endl;
+        cout << "cd: "
+             << target
+             << ": No such file or directory"
+             << endl;
       }
     }
     else
