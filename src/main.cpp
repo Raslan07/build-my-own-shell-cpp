@@ -64,10 +64,7 @@ int main()
     else if(cmd == "pwd"){
       try
       {
-        // Query the OS for the current working directory
-        std::filesystem::path current_dir = std::filesystem::current_path();
-
-        std::cout <<current_dir << std::endl;
+        cout << filesystem::current_path().string() << endl;
       }
       catch (const std::filesystem::filesystem_error &e)
       {
