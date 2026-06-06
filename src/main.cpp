@@ -13,11 +13,8 @@ using namespace std;
 string findExecutable(const string &command)
 {
   char *path = getenv("PATH");
-
   if (path == nullptr)
-  {
     return "";
-  }
 
   stringstream ss(path);
   string token;
@@ -104,8 +101,11 @@ int main()
         }
         else if (c == ' ' && !insideQuote)
         {
-          arg.push_back(current_argument);
-          current_argument.clear();
+          if (!current_argument.empty())
+          {
+            arg.push_back(current_argument);
+            current_argument.clear();
+          }
         }
         else
         {
@@ -121,7 +121,7 @@ int main()
 
     else if (cmd == "pwd")
     {
-      cout << filesystem::current_path().string() << endl;
+      cout << filesystem::current_path() << endl;
     }
 
     else if (cmd == "type")
@@ -157,31 +157,6 @@ int main()
                << executable
                << endl;
         }
-      }
-    }
-    else if (cmd == "cd")
-    {
-      string target;
-      if (tokens.size() < 2)
-      {
-        target = getenv("HOME");
-      }
-      else if (tokens[1] == "~")
-      {
-        target = getenv("HOME");
-      }
-      else
-        target = tokens[1];
-      try
-      {
-        filesystem::current_path(target);
-      }
-      catch (const filesystem::filesystem_error &)
-      {
-        cout << "cd: "
-             << target
-             << ": No such file or directory"
-             << endl;
       }
     }
 
