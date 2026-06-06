@@ -146,7 +146,7 @@ int main()
       else
       target = tokens[1];
       try{
-        cout << filesystem::current_path(target).string() << endl;
+        filesystem::current_path(target);
       }
       catch(const filesystem::filesystem_error& e){
         cerr << "cd: " << e.what() << endl;
