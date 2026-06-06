@@ -148,8 +148,12 @@ int main()
       try{
         filesystem::current_path(target);
       }
-      catch(const filesystem::filesystem_error& e){
-        cerr << "cd: " << e.what() << endl;
+      catch (const filesystem::filesystem_error &)
+      {
+        cout << "cd: "
+             << target
+             << ": No such file or directory"
+             << endl;
       }
     }
 
