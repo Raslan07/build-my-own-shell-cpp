@@ -120,7 +120,7 @@ int main()
     }
     else if (cmd == "pwd")
     {
-      cout << filesystem::current_path() << endl;
+      cout << filesystem::current_path().string() << endl;
     }
     else if (cmd == "cd")
     {
