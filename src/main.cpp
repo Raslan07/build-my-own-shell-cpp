@@ -96,7 +96,7 @@ int main()
 
     else if (cmd == "pwd")
     {
-      cout << filesystem::current_path() << endl;
+      cout << filesystem::current_path().string() << endl;
     }
 
     else if (cmd == "type")
@@ -146,7 +146,7 @@ int main()
       else
       target = tokens[1];
       try{
-        filesystem::current_path(target).string();
+        cout << filesystem::current_path().string() << endl;
       }
       catch(const filesystem::filesystem_error& e){
         cerr << "cd: " << e.what() << endl;
