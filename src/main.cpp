@@ -103,7 +103,7 @@ int main()
 
       if (path == nullptr)
       {
-        cout << command << ": not found" << endl;
+        cout << cmd << ": not found" << endl;
         continue;
       }
 
@@ -119,7 +119,7 @@ int main()
 
         // NEW:
         filesystem::path executablePath =
-            filesystem::path(token) / command;
+            filesystem::path(token) / cmd;
 
         string fullPath = executablePath.string();
 
@@ -173,12 +173,12 @@ int main()
 
       if (!found)
       {
-        cout << command << ": command not found" << endl;
+        cout << cmd << ": command not found" << endl;
       }
     }
     else
     {
-      cout << command << ": command not found" << endl;
+      cout << cmd << ": command not found" << endl;
     }
   }
 }
