@@ -117,6 +117,19 @@ int main()
       {
         arg.push_back(current_argument);
       }
+
+      // Skip "echo" and print the remaining arguments
+      for (size_t i = 1; i < arg.size(); i++)
+      {
+        if (i > 1)
+        {
+          cout << " ";
+        }
+
+        cout << arg[i];
+      }
+
+      cout << endl;
     }
 
     else if (cmd == "pwd")
