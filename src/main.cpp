@@ -147,7 +147,7 @@ int main()
       {
         cout << "cd: " << target << ": No such file or directory" << endl;
       }
-
+    }
       else if (cmd == "type")
       {
         if (tokens.size() < 2)
