@@ -128,11 +128,11 @@ int main()
 
       if (tokens.size() < 2)
       {
-        char *home = getenv("HOME");
-        if (home)
-        {
-          target = home;
-        }
+        target = getenv("HOME");
+      }
+      else if (tokens[1] == "~")
+      {
+        target = getenv("HOME");
       }
       else
       {
