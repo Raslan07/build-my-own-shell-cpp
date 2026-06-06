@@ -50,7 +50,7 @@ int main()
       "echo",
       "exit",
       "type",
-      "pwd"};
+      "pwd" , "cd"};
 
   while (true)
   {
@@ -122,95 +122,120 @@ int main()
     {
       cout << filesystem::current_path() << endl;
     }
-
-    else if (cmd == "type")
+    else if (cmd == "cd")
     {
+      string target;
+
       if (tokens.size() < 2)
       {
-        continue;
-      }
-
-      string target = tokens[1];
-
-      if (isBuiltin(target, builtins))
-      {
-        cout << target
-             << " is a shell builtin"
-             << endl;
+        char *home = getenv("HOME");
+        if (home)
+        {
+          target = home;
+        }
       }
       else
       {
-        string executable =
-            findExecutable(target);
+        target = tokens[1];
+      }
 
-        if (executable.empty())
+      try
+      {
+        filesystem::current_path(target);
+      }
+      catch (const filesystem::filesystem_error &)
+      {
+        cout << "cd: " << target << ": No such file or directory" << endl;
+      }
+
+      else if (cmd == "type")
+      {
+        if (tokens.size() < 2)
+        {
+          continue;
+        }
+
+        string target = tokens[1];
+
+        if (isBuiltin(target, builtins))
         {
           cout << target
-               << ": not found"
+               << " is a shell builtin"
                << endl;
         }
         else
         {
-          cout << target
-               << " is "
-               << executable
-               << endl;
+          string executable =
+              findExecutable(target);
+
+          if (executable.empty())
+          {
+            cout << target
+                 << ": not found"
+                 << endl;
+          }
+          else
+          {
+            cout << target
+                 << " is "
+                 << executable
+                 << endl;
+          }
         }
       }
-    }
 
-    else
-    {
-      string executable =
-          findExecutable(cmd);
-
-      if (executable.empty())
-      {
-        cout << cmd
-             << ": command not found"
-             << endl;
-
-        continue;
-      }
-
-      pid_t pid = fork();
-
-      if (pid < 0)
-      {
-        cerr << "Failed to fork process"
-             << endl;
-
-        continue;
-      }
-
-      if (pid == 0)
-      {
-        vector<char *> argv;
-
-        for (string &arg : tokens)
-        {
-          argv.push_back(
-              const_cast<char *>(arg.c_str()));
-        }
-
-        argv.push_back(nullptr);
-
-        execvp(
-            executable.c_str(),
-            argv.data());
-
-        cerr << "Failed to execute command"
-             << endl;
-
-        exit(EXIT_FAILURE);
-      }
       else
       {
-        int status;
-        waitpid(pid, &status, 0);
+        string executable =
+            findExecutable(cmd);
+
+        if (executable.empty())
+        {
+          cout << cmd
+               << ": command not found"
+               << endl;
+
+          continue;
+        }
+
+        pid_t pid = fork();
+
+        if (pid < 0)
+        {
+          cerr << "Failed to fork process"
+               << endl;
+
+          continue;
+        }
+
+        if (pid == 0)
+        {
+          vector<char *> argv;
+
+          for (string &arg : tokens)
+          {
+            argv.push_back(
+                const_cast<char *>(arg.c_str()));
+          }
+
+          argv.push_back(nullptr);
+
+          execvp(
+              executable.c_str(),
+              argv.data());
+
+          cerr << "Failed to execute command"
+               << endl;
+
+          exit(EXIT_FAILURE);
+        }
+        else
+        {
+          int status;
+          waitpid(pid, &status, 0);
+        }
       }
     }
-  }
 
   return 0;
 }
