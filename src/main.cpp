@@ -90,8 +90,33 @@ int main()
 
     else if (cmd == "echo")
     {
-      string target = command.substr(5);
-      cout << target << endl;
+      string target = command;
+      string current_argument = "";
+
+      bool insideQuote = false;
+      vector<string> arg;
+
+      for (char c : target)
+      {
+        if (c == '\'')
+        {
+          insideQuote = !insideQuote;
+        }
+        else if (c == ' ' && !insideQuote)
+        {
+          arg.push_back(current_argument);
+          current_argument.clear();
+        }
+        else
+        {
+          current_argument += c;
+        }
+      }
+
+      if (!current_argument.empty())
+      {
+        arg.push_back(current_argument);
+      }
     }
 
     else if (cmd == "pwd")
