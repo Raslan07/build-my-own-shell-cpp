@@ -7,36 +7,68 @@
 #include <filesystem>
 #include <unordered_set>
 #include <vector>
+
 using namespace std;
+
+string findExecutable(const string &command)
+{
+  char *path = getenv("PATH");
+
+  if (path == nullptr)
+  {
+    return "";
+  }
+
+  stringstream ss(path);
+  string token;
+
+  while (getline(ss, token, ':'))
+  {
+    filesystem::path executablePath =
+        filesystem::path(token) / command;
+
+    if (filesystem::exists(executablePath) &&
+        access(executablePath.string().c_str(), X_OK) == 0)
+    {
+      return executablePath.string();
+    }
+  }
+
+  return "";
+}
+
+bool isBuiltin(
+    const string &command,
+    const unordered_set<string> &builtins)
+{
+  return builtins.contains(command);
+}
 
 int main()
 {
-  // Flush after every std::cout / std:cerr
-  cout << std::unitbuf;
-  cerr << std::unitbuf;
+  cout << unitbuf;
+  cerr << unitbuf;
 
   unordered_set<string> builtins = {
       "echo",
       "exit",
       "type",
-      "pwd" , 
-      "cd"
-  };
+      "pwd"};
 
   while (true)
   {
     cout << "$ ";
+
     string command;
+
     if (!getline(cin, command))
     {
       break;
     }
 
-    // NEW: split the entire input into tokens
     vector<string> tokens;
 
     stringstream inputStream(command);
-
     string word;
 
     while (inputStream >> word)
@@ -49,7 +81,6 @@ int main()
       continue;
     }
 
-    // NEW: executable name only
     string cmd = tokens[0];
 
     if (cmd == "exit")
@@ -62,86 +93,118 @@ int main()
       string target = command.substr(5);
       cout << target << endl;
     }
-    else if(cmd == "pwd"){
-      try
-      {
-        cout << filesystem::current_path().string() << endl;
-      }
-      catch (const std::filesystem::filesystem_error &e)
-      {
-        std::cerr << "OS Error: " << e.what() << std::endl;
-      }
+
+    else if (cmd == "pwd")
+    {
+      cout << filesystem::current_path() << endl;
     }
 
     else if (cmd == "type")
     {
-      string target = command.substr(5);
-      if (builtins.contains(target))
+      if (tokens.size() < 2)
       {
-        cout << target << " is a shell builtin" << endl;
+        continue;
       }
 
-      else
-      {
-        bool found = false;
-        char *path = getenv("PATH");
-        if (path == nullptr)
-        {
-          cout << target << ": not found" << endl;
-          continue;
-        }
-        string dir_stream = path;
-        stringstream ss(dir_stream);
-        string token;
-        while (getline(ss, token, ':'))
+      string target = tokens[1];
 
-        {
-          filesystem::path executablePath = filesystem::path(token) / target;
-          if (filesystem::exists(executablePath) && access(executablePath.string().c_str(), X_OK) == 0)
-          {
-            cout << target << " is " << executablePath.string() << endl;
-            found = true;
-            break;
-          }
-        }
-        if (!found)
-        {
-          cout << target << ": not found" << endl;
-        }
-      }
-    }
-    else if (cmd == "cd")
-    {
-      string target;
-
-      if (tokens.size() == 1)
+      if (isBuiltin(target, builtins))
       {
-        target = getenv("HOME");
-      }
-      else if (tokens[1] == "~")
-      {
-        target = getenv("HOME");
-      }
-      else
-      {
-        target = tokens[1];
-      }
-
-      try
-      {
-        filesystem::current_path(target);
-      }
-      catch (...)
-      {
-        cout << "cd: "
-             << target
-             << ": No such file or directory"
+        cout << target
+             << " is a shell builtin"
              << endl;
       }
+      else
+      {
+        string executable =
+            findExecutable(target);
+
+        if (executable.empty())
+        {
+          cout << target
+               << ": not found"
+               << endl;
+        }
+        else
+        {
+          cout << target
+               << " is "
+               << executable
+               << endl;
+        }
+      }
     }
+    else if(cmd == "cd"){
+      string target;
+      if (tokens.size() < 2)
+      {
+        target = getenv("HOME");
+      }
+      else if(tokens[1] == "~"){
+        target = getenv("HOME");
+      }
+      else
+      target = tokens[1];
+      try{
+        filesystem::current_path(target);
+      }
+      catch(const filesystem::filesystem_error& e){
+        cerr << "cd: " << e.what() << endl;
+      }
+    }
+
     else
     {
-      cout << cmd << ": command not found" << endl;
+      string executable =
+          findExecutable(cmd);
+
+      if (executable.empty())
+      {
+        cout << cmd
+             << ": command not found"
+             << endl;
+
+        continue;
+      }
+
+      pid_t pid = fork();
+
+      if (pid < 0)
+      {
+        cerr << "Failed to fork process"
+             << endl;
+
+        continue;
+      }
+
+      if (pid == 0)
+      {
+        vector<char *> argv;
+
+        for (string &arg : tokens)
+        {
+          argv.push_back(
+              const_cast<char *>(arg.c_str()));
+        }
+
+        argv.push_back(nullptr);
+
+        execvp(
+            executable.c_str(),
+            argv.data());
+
+        cerr << "Failed to execute command"
+             << endl;
+
+        exit(EXIT_FAILURE);
+      }
+      else
+      {
+        int status;
+        waitpid(pid, &status, 0);
+      }
     }
   }
+
+  return 0;
 }
