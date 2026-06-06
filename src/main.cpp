@@ -24,7 +24,10 @@ int main()
   {
     cout << "$ ";
     string command;
-    if (!getline(cin, command)) { break;} 
+    if (!getline(cin, command))
+    {
+      break;
+    }
 
     // NEW: split the entire input into tokens
     vector<string> tokens;
@@ -55,6 +58,19 @@ int main()
     {
       string target = command.substr(5);
       cout << target << endl;
+    }
+    else if(cmd == "pwd"){
+      try
+      {
+        // Query the OS for the current working directory
+        std::filesystem::path current_dir = std::filesystem::current_path();
+
+        std::cout <<current_dir << std::endl;
+      }
+      catch (const std::filesystem::filesystem_error &e)
+      {
+        std::cerr << "OS Error: " << e.what() << std::endl;
+      }
     }
 
     else if (cmd == "type")
