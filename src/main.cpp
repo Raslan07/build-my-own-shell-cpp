@@ -134,18 +134,21 @@ int main()
         }
       }
     }
-    else if(cmd == "cd"){
+    else if (cmd == "cd")
+    {
       string target;
       if (tokens.size() < 2)
       {
         target = getenv("HOME");
       }
-      else if(tokens[1] == "~"){
+      else if (tokens[1] == "~")
+      {
         target = getenv("HOME");
       }
       else
-      target = tokens[1];
-      try{
+        target = tokens[1];
+      try
+      {
         filesystem::current_path(target);
       }
       catch (const filesystem::filesystem_error &)
