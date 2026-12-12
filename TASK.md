@@ -81,3 +81,19 @@
   - Numeric arg -> exit with `n mod 256` (e.g., `256` -> `0`, `-1` -> `255`).
   - Non-numeric arg -> print `exit: <arg>: numeric argument required`, exit with status `2`.
   - Too many args -> print `exit: too many arguments`, status `1`, do NOT exit.
+
+---
+
+## Stage: Variables and Parameter Expansion
+**Status:** Implemented & Verified
+
+### Requirements
+- Add a standalone `expandLine()` helper in `src/expand.hpp` without changing `main()` execution yet.
+- Maintain a `VarTable` (`std::unordered_map<std::string, std::string>`).
+- Handle quoting and escaping during expansion and quote removal:
+  - Single quotes `'...'`: everything literal, no expansion.
+  - Double quotes `"..."`: expands `$`; `\` only escapes `$`, `` ` ``, `"`, and `\`, otherwise stays literal.
+  - Outside quotes: `\` escapes any next character (including `$`, `'`, `"`).
+  - Unclosed single or double quote returns an error.
+- Support POSIX 2.6.2 forms: `$NAME`, `${NAME}`, `${NAME:-word}`, `${NAME:=word}`, `${NAME:+word}`, `${#NAME}`.
+- Recursively expand `word` and track nested `${...}` braces; report `bad substitution` for unclosed `${` or invalid forms.

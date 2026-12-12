@@ -78,3 +78,18 @@
 
 ### Verification
 - Compiled and ran `test_builtins.cpp` (4 test groups covering the worked trace, path normalization, `~`/`-`, failed `cd`, `pwd`, and all `exit` cases) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
+
+---
+
+## 2026-12-12 — Stage: Variables and Parameter Expansion
+
+### Changes Made
+- **[src/expand.hpp](file:///d:/codecrafters-shell-cpp/src/expand.hpp)**:
+  - Added `VarTable`, `ExpandResult`, `findMatchingBrace()`, `expandBracedParam()`, and `expandLine()`.
+  - Implements quote removal and context-aware escaping (`'...'` literal, `"..."` expands `$` and escapes only `$`, `` ` ``, `"`, `\`, unquoted `\` escapes any char).
+  - Supports `$NAME`, `${NAME}`, `${NAME:-word}`, `${NAME:=word}`, `${NAME:+word}`, `${#NAME}`, nested `${...}`, and reports `bad substitution` / unclosed quotes.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the Variables and Parameter Expansion task requirements.
+
+### Verification
+- Compiled and ran `test_expand.cpp` (5 test groups covering the worked trace, quote/backslash rules, identifier boundaries, `:-`/`:=`/`+`/`#`/nesting, and error cases) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
