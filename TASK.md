@@ -194,3 +194,16 @@
   2. `exec`: resets `Handler` dispositions to `Default`, while keeping `Ignore` dispositions as `Ignore`.
   3. `deliverSignal`: handles `SIGKILL`, `SIGSTOP`, `SIGCONT` (continues `Stopped`, `Caught` if `Handler` while `Running`, else `NoEffect`), `Pending` for any other signal on a `Stopped` process, and `Ignored`/`Caught`/default action (`Terminated`, `Stopped`, `Ignored`) on a `Running` process.
 - Terminal keystrokes (Ctrl-C `SIGINT`, Ctrl-Z `SIGTSTP`, etc.) deliver only to processes in `foregroundPgid`.
+
+---
+
+## Stage: History Expansion
+**Status:** Implemented & Verified
+
+### Requirements
+- Add a standalone `HistoryList` and `expandHistory()` helper in `src/history.hpp` without changing `main()` execution yet.
+- Support `!!`, `!N` (1-based), `!-N`, `!$`, `!*`, `!string` (newest-first, ending at whitespace or `; & | ( ) < > ' "`), and `^old^new` (optional closing `^`, trailing text appended).
+- Treat `!` followed by space, tab, `=`, `(`, or end-of-line as literal `'!'`.
+- Disable expansion inside `'...'` and after `\`, while still expanding inside `"..."`, and preserve quote characters in the rewritten line.
+- Report `bash: <designator>: event not found` or `bash: <line>: substitution failed` without recording failed lines.
+- Support 1-based 5-column right-aligned `history` listing (recording `history` before printing) and `history -c` clearing.

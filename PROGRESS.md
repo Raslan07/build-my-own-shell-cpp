@@ -195,3 +195,17 @@
 
 ### Verification
 - Compiled and ran `test_signals_model.cpp` (4 test groups covering `fork`/`exec` disposition inheritance, foreground vs background `pgid` on Ctrl-C, uncatchable `SIGKILL`/`SIGSTOP`, `Stopped` `Pending` queuing, `SIGCONT`, `SIGCHLD`, and `SIGTSTP`) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
+
+---
+
+## 2026-12-12 — Stage: History Expansion
+
+### Changes Made
+- **[src/history.hpp](file:///d:/codecrafters-shell-cpp/src/history.hpp)**:
+  - Added `HistoryExpandResult`, `HistoryList` (1-based recording, `clear()`, 5-column right-aligned `printListing()`), `expandQuickSub()`, and `expandHistory()`.
+  - Supports `!!`, `!N`, `!-N`, `!$`, `!*`, `!string` (newest-first), and `^old^new`; treats `!` before space/tab/`=`/`(`/EOF as literal; disables expansion inside `'...'` and after `\` while expanding inside `"..."` and preserving quotes.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the History Expansion task requirements.
+
+### Verification
+- Compiled and ran `test_history.cpp` (5 test groups covering `!ma` / `!make t`, all designators, `'...'` / `\` / `"..."` quoting, `event not found` / `substitution failed`, and `HistoryList` formatting/clearing) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
