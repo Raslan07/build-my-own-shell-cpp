@@ -97,3 +97,15 @@
   - Unclosed single or double quote returns an error.
 - Support POSIX 2.6.2 forms: `$NAME`, `${NAME}`, `${NAME:-word}`, `${NAME:=word}`, `${NAME:+word}`, `${#NAME}`.
 - Recursively expand `word` and track nested `${...}` braces; report `bad substitution` for unclosed `${` or invalid forms.
+
+---
+
+## Stage: Filename Expansion (Globbing)
+**Status:** Implemented & Verified
+
+### Requirements
+- Add a standalone `matchComponent()` and `expandGlob()` helper in `src/glob.hpp` without changing `main()` execution yet.
+- Support POSIX 2.13 pattern syntax: `?`, `*`, `[abc]`, `[a-z]` (by byte value), `[!abc]` / `[^abc]`, `\x`, leading `]` in `[...]`, leading/trailing `-` in `[...]`, and unclosed `[` as literal `[`.
+- Enforce component-by-component matching (`*` never crosses `/`), hidden file rule (leading `.` requires literal `.` at start of pattern component), and implied directories.
+- Use an iterative two-cursor matcher (no recursion) to avoid exponential blowup on repeated `*`.
+- Return matches sorted in byte order, or the original pattern unchanged when nothing matches.

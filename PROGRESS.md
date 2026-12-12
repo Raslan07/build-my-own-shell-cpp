@@ -93,3 +93,18 @@
 
 ### Verification
 - Compiled and ran `test_expand.cpp` (5 test groups covering the worked trace, quote/backslash rules, identifier boundaries, `:-`/`:=`/`+`/`#`/nesting, and error cases) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
+
+---
+
+## 2026-12-12 — Stage: Filename Expansion (Globbing)
+
+### Changes Made
+- **[src/glob.hpp](file:///d:/codecrafters-shell-cpp/src/glob.hpp)**:
+  - Added `matchCharClass()`, `matchAtom()`, `matchComponent()`, `splitPathComponents()`, and `expandGlob()`.
+  - Uses an iterative two-cursor matcher (quadratic worst-case, no exponential star recursion) supporting `?`, `*`, `[abc]`, `[a-z]`, `[!abc]` / `[^abc]`, `\x`, leading `]` / `-`, and unclosed `[` as literal `[`.
+  - Enforces component-by-component matching (`*` never crosses `/`), hidden-file rule (leading `.` requires literal `.`), implied directories, byte-order sorting, and returning the pattern unchanged on no match.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the Filename Expansion (Globbing) task requirements.
+
+### Verification
+- Compiled and ran `test_glob.cpp` (5 test groups covering the worked trace `*b?`, component boundaries, implied directories, byte-order sorting, hidden files, character classes, and a 500-char `*a*a*a*a*a*a*b` stress test) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
