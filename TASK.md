@@ -61,3 +61,23 @@
 - Read body lines raw from the input stream without tokenizing them.
 - For `<<-`, strip leading `\t` characters (never spaces) from every body line and before comparing against the delimiter.
 - Match the delimiter only on exact full-line equality; report an error if EOF is reached before the delimiter.
+
+---
+
+## Stage: Built-in Commands (`cd`, `pwd`, `exit`)
+**Status:** Implemented & Verified
+
+### Requirements
+- Add a standalone `dispatchBuiltin()` helper in `src/builtins.hpp` without changing `main()` execution yet.
+- Track `pwd`, optional `oldpwd` (initially unset), `home`, `lastStatus` (`$?`), `shouldExit`, and `exitCode`.
+- `pwd`: print current normalized `PWD` and set status `0`.
+- `cd`:
+  - No arg -> `HOME`; `~` / `~/...` -> `HOME` / `HOME/...`; `-` -> `OLDPWD` (prints new dir, or `cd: OLDPWD not set` if unset).
+  - Join relative paths to `PWD` and normalize textually (`//`, `.`, `..` clamped at `/`).
+  - On missing directory: print `cd: <typed arg>: No such file or directory`, status `1`, leave `PWD` and `OLDPWD` unchanged.
+  - On >1 arg: print `cd: too many arguments`, status `1`.
+- `exit`:
+  - No arg -> exit with `lastStatus`.
+  - Numeric arg -> exit with `n mod 256` (e.g., `256` -> `0`, `-1` -> `255`).
+  - Non-numeric arg -> print `exit: <arg>: numeric argument required`, exit with status `2`.
+  - Too many args -> print `exit: too many arguments`, status `1`, do NOT exit.

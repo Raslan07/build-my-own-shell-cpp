@@ -62,3 +62,19 @@
 
 ### Verification
 - Compiled and ran `test_pipeline.cpp` (5 groups), `test_redirects.cpp` (5 groups), and `test_heredoc.cpp` (5 groups) with `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
+
+---
+
+## 2026-12-12 — Stage: Built-in Commands (`cd`, `pwd`, `exit`)
+
+### Changes Made
+- **[src/builtins.hpp](file:///d:/codecrafters-shell-cpp/src/builtins.hpp)**:
+  - Added `ShellState`, `normalizePath()`, `runPwd()`, `runCd()`, `runExit()`, and `dispatchBuiltin()`.
+  - `cd`: supports no-arg `HOME`, `~` / `~/...`, `-` (`OLDPWD`, printing only on `cd -` or `cd: OLDPWD not set`), relative path joining + logical normalization (`//`, `.`, `..` clamped at `/`), preserving `PWD`/`OLDPWD` and reporting the typed argument on failure, and rejecting `>1` argument.
+  - `pwd`: prints `PWD` and sets `lastStatus = 0`.
+  - `exit`: uses `lastStatus` when no arg, `n mod 256` for numeric args (`256 -> 0`, `-1 -> 255`), exits with status `2` on non-numeric args, and does not exit on `too many arguments`.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the Built-in Commands (`cd`, `pwd`, `exit`) task requirements.
+
+### Verification
+- Compiled and ran `test_builtins.cpp` (4 test groups covering the worked trace, path normalization, `~`/`-`, failed `cd`, `pwd`, and all `exit` cases) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
