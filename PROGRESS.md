@@ -181,3 +181,17 @@
 
 ### Verification
 - Compiled and ran `test_list_runner.cpp` (5 test groups covering `false && echo a || echo b`, `true || echo a && echo b`, `;` + trailing `;`, `status N` / `$?` / `127`, and syntax/unsupported errors) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
+
+---
+
+## 2026-12-12 — Stage: Signals and the Terminal
+
+### Changes Made
+- **[src/signals_model.hpp](file:///d:/codecrafters-shell-cpp/src/signals_model.hpp)**:
+  - Added `sigmodel::SignalDisposition`, `SignalProcState`, `SignalOutcome`, `SignalProcess`, `forkSignalProcess()`, `execSignalProcess()`, `deliverSignal()`, and `SignalTerminalModel`.
+  - Enforces `fork` inheritance (copies dispositions and `pgid`), `exec` reset (`Handler -> Default`, `Ignore` preserved), uncatchable `SIGKILL`/`SIGSTOP`, `SIGCONT` resume/handler behavior, `Pending` queuing on stopped processes, and foreground-group-only terminal signal delivery.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the Signals and the Terminal task requirements.
+
+### Verification
+- Compiled and ran `test_signals_model.cpp` (4 test groups covering `fork`/`exec` disposition inheritance, foreground vs background `pgid` on Ctrl-C, uncatchable `SIGKILL`/`SIGSTOP`, `Stopped` `Pending` queuing, `SIGCONT`, `SIGCHLD`, and `SIGTSTP`) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.

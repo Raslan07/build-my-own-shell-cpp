@@ -180,3 +180,17 @@
   - `;`: always run next
 - Skipped commands do not execute and leave `$?` unchanged.
 - Support the 5 toy commands (`true`, `false`, `status N`, `echo` with `$?`, and unknown -> `127` command not found), printing `+ <words>` trace lines and final `status <N>`.
+
+---
+
+## Stage: Signals and the Terminal
+**Status:** Implemented & Verified
+
+### Requirements
+- Add a standalone `SignalTerminalModel` in `src/signals_model.hpp` without changing `main()` execution yet.
+- Implement signal dispositions (`Default`, `Ignore`, `Handler`) where `SIGKILL` (9) and `SIGSTOP` (19) cannot be overridden.
+- Implement the three core rules:
+  1. `fork`: child copies all dispositions and `pgid` from parent.
+  2. `exec`: resets `Handler` dispositions to `Default`, while keeping `Ignore` dispositions as `Ignore`.
+  3. `deliverSignal`: handles `SIGKILL`, `SIGSTOP`, `SIGCONT` (continues `Stopped`, `Caught` if `Handler` while `Running`, else `NoEffect`), `Pending` for any other signal on a `Stopped` process, and `Ignored`/`Caught`/default action (`Terminated`, `Stopped`, `Ignored`) on a `Running` process.
+- Terminal keystrokes (Ctrl-C `SIGINT`, Ctrl-Z `SIGTSTP`, etc.) deliver only to processes in `foregroundPgid`.
