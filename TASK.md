@@ -109,3 +109,16 @@
 - Enforce component-by-component matching (`*` never crosses `/`), hidden file rule (leading `.` requires literal `.` at start of pattern component), and implied directories.
 - Use an iterative two-cursor matcher (no recursion) to avoid exponential blowup on repeated `*`.
 - Return matches sorted in byte order, or the original pattern unchanged when nothing matches.
+
+---
+
+## Stage: Command Substitution (`$(...)`)
+**Status:** Implemented & Verified
+
+### Requirements
+- Add a standalone `substituteCommands()` helper and `runToyCommand()` runner in `src/cmdsub.hpp` without changing `main()` execution yet.
+- Find matching `)` for `$(...)` using depth counting while respecting single quotes, double quotes, and backslash escapes; report unterminated `$(` as a syntax error.
+- Expand the inner command line (variables and nested `$(...)`) before running it (inside-out evaluation).
+- Strip **all** trailing `\n` characters from captured output while preserving internal newlines.
+- Do not run substitutions inside `'...'` or after `\` (`\$(...)`), and preserve quotes in the output.
+- Support the 5 toy commands (`echo [-n]`, `printf`, `upper`, `lower`, `len`) for standalone testing, plus custom `CommandRunner` callbacks.

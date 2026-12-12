@@ -108,3 +108,17 @@
 
 ### Verification
 - Compiled and ran `test_glob.cpp` (5 test groups covering the worked trace `*b?`, component boundaries, implied directories, byte-order sorting, hidden files, character classes, and a 500-char `*a*a*a*a*a*a*b` stress test) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
+
+---
+
+## 2026-12-12 — Stage: Command Substitution (`$(...)`)
+
+### Changes Made
+- **[src/cmdsub.hpp](file:///d:/codecrafters-shell-cpp/src/cmdsub.hpp)**:
+  - Added `findMatchingParen()`, `splitCommandWords()`, `runToyCommand()` (`echo [-n]`, `printf`, `upper`, `lower`, `len`), and `substituteCommands()`.
+  - Tracks nested `$(...)` depth while respecting `'...'`, `"..."`, and `\` escapes; expands variables and nested substitutions inside-out before executing; strips all trailing `\n` characters while keeping internal newlines and preserving quotes.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the Command Substitution (`$(...)`) task requirements.
+
+### Verification
+- Compiled and ran `test_cmdsub.cpp` (5 test groups covering trailing-newline stripping, quoted `)` & nested `$(echo $(upper hi))`, pre-execution variable expansion, `'...'` & `\` protection with quote preservation, and toy commands / unterminated `$(` error) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
