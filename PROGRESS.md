@@ -209,3 +209,17 @@
 
 ### Verification
 - Compiled and ran `test_history.cpp` (5 test groups covering `!ma` / `!make t`, all designators, `'...'` / `\` / `"..."` quoting, `event not found` / `substitution failed`, and `HistoryList` formatting/clearing) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
+
+---
+
+## 2026-12-12 — Stage: Capstone: The Whole Shell
+
+### Changes Made
+- **[src/shell_capstone.hpp](file:///d:/codecrafters-shell-cpp/src/shell_capstone.hpp)**:
+  - Added `LexedWord`, `RawToken`, `CapstoneResult`, `rawTokenize()`, `expandWordToWords()`, and `WholeShell::runLine()`.
+  - Executes the full shell pipeline in order: tokenize -> parameter expansion -> field splitting -> unquoted globbing -> pipeline splitting -> left-to-right redirections -> in-shell execution (`cd`, `exit`, `unset`, `pwd`, `NAME=value` only when alone with no redirections) or `RUN <i>/<n> [args...] in=<..> out=<..> err=<..>` plan lines.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the Capstone: The Whole Shell task requirements.
+
+### Verification
+- Compiled and ran `test_capstone.cpp` (6 test groups covering `X='a|b'` syntax safety, unquoted vs quoted/escaped globbing, empty unquoted vs `""` survival, assignment space preservation & `unset`, `cd` alone vs in a pipeline, and left-to-right redirection ordering without globbing targets) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.

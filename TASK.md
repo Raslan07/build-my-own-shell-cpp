@@ -207,3 +207,18 @@
 - Disable expansion inside `'...'` and after `\`, while still expanding inside `"..."`, and preserve quote characters in the rewritten line.
 - Report `bash: <designator>: event not found` or `bash: <line>: substitution failed` without recording failed lines.
 - Support 1-based 5-column right-aligned `history` listing (recording `history` before printing) and `history -c` clearing.
+
+---
+
+## Stage: Capstone: The Whole Shell
+**Status:** Implemented & Verified
+
+### Requirements
+- Add `WholeShell` and `runLine()` in `src/shell_capstone.hpp` combining all earlier stages in order:
+  1. Lex/tokenize (quotes, backslashes, operators, IO numbers, `#` comments)
+  2. Parameter expansion (`$NAME`, `${NAME}`, `$?`, `:-`/`:=`/`:+`/`#`)
+  3. Field splitting on unquoted expansion results (space/tab); drop empty unquoted words, keep `""`
+  4. Pathname expansion (globbing) only on unquoted wildcards (never on redirection targets or assignments)
+  5. Pipeline splitting (`parsePipeline`)
+  6. Per-stage redirection parsing (`parseRedirects`) and left-to-right descriptor application (`-`, `pipe`, `file:<name>`, `append:<name>`, copy, `closed`)
+  7. Execute shell-mutating builtins (`cd`, `exit`, `unset`, `pwd`, `NAME=value` assignments) in the shell **only** when alone with no redirections; otherwise plan `RUN <i>/<n> ... in=<..> out=<..> err=<..>` in a child.
