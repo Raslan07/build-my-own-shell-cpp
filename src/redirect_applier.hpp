@@ -102,6 +102,13 @@ inline ApplyRedirectsResult applyRedirects(
       continue;
     }
 
+    if (r.op == TokenKind::HereDoc || r.op == TokenKind::HereDocStrip)
+    {
+      calls.push_back("HEREDOC -> " + std::to_string(r.fd));
+      fdTable[r.fd] = "heredoc";
+      continue;
+    }
+
     return {false, std::move(calls), std::move(fdTable), "unsupported redirection operator"};
   }
 

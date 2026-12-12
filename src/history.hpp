@@ -4,7 +4,6 @@
 #include <charconv>
 #include <iomanip>
 #include <ostream>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -83,11 +82,73 @@ inline bool isHistoryStringDelimiter(char c)
 inline std::vector<std::string> splitHistoryWords(std::string_view line)
 {
   std::vector<std::string> words;
-  std::istringstream iss{std::string(line)};
-  std::string word;
-  while (iss >> word)
+  std::string current;
+  bool inWord = false;
+  bool inSingle = false;
+  bool inDouble = false;
+
+  for (size_t i = 0; i < line.size(); ++i)
   {
-    words.push_back(std::move(word));
+    char c = line[i];
+
+    if (inSingle)
+    {
+      current += c;
+      if (c == '\'')
+      {
+        inSingle = false;
+      }
+      continue;
+    }
+
+    if (inDouble)
+    {
+      current += c;
+      if (c == '\\' && i + 1 < line.size())
+      {
+        current += line[++i];
+      }
+      else if (c == '"')
+      {
+        inDouble = false;
+      }
+      continue;
+    }
+
+    if (c == '\\' && i + 1 < line.size())
+    {
+      inWord = true;
+      current += c;
+      current += line[++i];
+      continue;
+    }
+
+    if (std::isspace(static_cast<unsigned char>(c)))
+    {
+      if (inWord)
+      {
+        words.push_back(std::move(current));
+        current.clear();
+        inWord = false;
+      }
+      continue;
+    }
+
+    inWord = true;
+    current += c;
+    if (c == '\'')
+    {
+      inSingle = true;
+    }
+    else if (c == '"')
+    {
+      inDouble = true;
+    }
+  }
+
+  if (inWord)
+  {
+    words.push_back(std::move(current));
   }
   return words;
 }
@@ -267,6 +328,11 @@ inline HistoryExpandResult expandHistory(std::string_view line, const std::vecto
       while (end < line.size() && !isHistoryStringDelimiter(line[end]))
       {
         ++end;
+      }
+      if (end == i + 1)
+      {
+        out += '!';
+        continue;
       }
       std::string_view prefix = line.substr(i + 1, end - (i + 1));
       std::string designator(line.substr(i, end - i));

@@ -31,7 +31,11 @@ inline std::optional<size_t> findMatchingParen(std::string_view s, size_t openPa
     {
       if (c == '\\' && i + 1 < s.size())
       {
-        ++i;
+        char next = s[i + 1];
+        if (next == '$' || next == '`' || next == '"' || next == '\\')
+        {
+          ++i;
+        }
       }
       else if (c == '"')
       {
@@ -368,6 +372,15 @@ inline ExpandResult substituteCommands(std::string_view input, VarTable &vars, c
     }
 
     out += c;
+  }
+
+  if (inSingle)
+  {
+    return {false, "", "unclosed single quote"};
+  }
+  if (inDouble)
+  {
+    return {false, "", "unclosed double quote"};
   }
 
   return {true, std::move(out), ""};

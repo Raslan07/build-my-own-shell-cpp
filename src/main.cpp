@@ -1,34 +1,80 @@
+#include "builtins.hpp"
+#include "expand.hpp"
+#include "glob.hpp"
+#include "heredoc.hpp"
+#include "history.hpp"
+#include "list_runner.hpp"
+#include "pipeline.hpp"
+#include "redirects.hpp"
+#include "shell_capstone.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <charconv>
 #include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <unordered_set>
 #include <vector>
-using namespace std;
 
-struct Command
+extern char **environ;
+
+namespace
 {
-  string name;
-  vector<string> arguments;
-};
 
-string findExecutable(const string &command)
+const std::unordered_set<std::string> &builtinSet()
 {
-  char *path = getenv("PATH");
-  if (path == nullptr)
-    return "";
+  static const std::unordered_set<std::string> kBuiltins = {
+      "echo", "exit", "type", "pwd", "cd", "unset", "history"};
+  return kBuiltins;
+}
 
-  stringstream ss(path);
-  string token;
+bool isBuiltin(const std::string &command)
+{
+  return builtinSet().contains(command);
+}
 
-  while (getline(ss, token, ':'))
+std::string findExecutable(const std::string &command, const std::string &pathEnv)
+{
+  if (command.empty())
   {
-    filesystem::path executablePath = filesystem::path(token) / command;
+    return "";
+  }
 
-    if (filesystem::exists(executablePath) &&
+  std::error_code ec;
+  if (command.find('/') != std::string::npos)
+  {
+    if (std::filesystem::exists(command, ec) &&
+        !std::filesystem::is_directory(command, ec) &&
+        access(command.c_str(), X_OK) == 0)
+    {
+      return command;
+    }
+    return "";
+  }
+
+  if (pathEnv.empty())
+  {
+    return "";
+  }
+
+  std::stringstream ss(pathEnv);
+  std::string token;
+  while (std::getline(ss, token, ':'))
+  {
+    std::filesystem::path dir = token.empty() ? std::filesystem::path(".") : std::filesystem::path(token);
+    std::filesystem::path executablePath = dir / command;
+
+    if (std::filesystem::exists(executablePath, ec) &&
+        !std::filesystem::is_directory(executablePath, ec) &&
         access(executablePath.string().c_str(), X_OK) == 0)
     {
       return executablePath.string();
@@ -38,199 +84,953 @@ string findExecutable(const string &command)
   return "";
 }
 
-bool isBuiltin(const string &command, const unordered_set<string> &builtins)
+std::string unescapeGlobPattern(std::string_view pat)
 {
-  return builtins.contains(command);
+  std::string out;
+  for (size_t i = 0; i < pat.size(); ++i)
+  {
+    if (pat[i] == '\\' && i + 1 < pat.size())
+    {
+      out += pat[++i];
+    }
+    else
+    {
+      out += pat[i];
+    }
+  }
+  return out;
 }
 
-int main()
+bool hasGlobMeta(std::string_view s)
 {
-  cout << unitbuf;
-  cerr << unitbuf;
-
-  unordered_set<string> builtins = {"echo", "exit", "type", "pwd", "cd"};
-
-  while (true)
+  for (size_t i = 0; i < s.size(); ++i)
   {
-    cout << "$ ";
-
-    string command;
-
-    if (!getline(cin, command))
+    if (s[i] == '\\' && i + 1 < s.size())
     {
-      break;
-    }
-
-    vector<string> tokens;
-    string current_argument;
-
-    bool inSingle = false;
-    bool inDouble = false;
-
-    for (size_t i = 0; i < command.size(); ++i)
-    {
-      char c = command[i];
-
-      if (c == '\\' && !inSingle && !inDouble)
-      {
-        if (i + 1 < command.size())
-        {
-          current_argument += command[++i];
-        }
-      }
-      else if (c == '\'' && !inDouble)
-      {
-        inSingle = !inSingle;
-      }
-      else if (c == '"' && !inSingle)
-      {
-        inDouble = !inDouble;
-      }
-      else if (c == ' ' && !inSingle && !inDouble)
-      {
-        if (!current_argument.empty())
-        {
-          tokens.push_back(current_argument);
-          current_argument.clear();
-        }
-      }
-      else
-      {
-        current_argument += c;
-      }
-    }
-
-    if (!current_argument.empty())
-    {
-      tokens.push_back(current_argument);
-    }
-
-    if (tokens.empty())
+      ++i;
       continue;
+    }
+    if (s[i] == '*' || s[i] == '?' || s[i] == '[')
+    {
+      return true;
+    }
+  }
+  return false;
+}
 
-    string cmd = tokens[0];
+std::vector<std::string> expandGlobForFilesystem(std::string_view pattern)
+{
+  bool isAbs = pattern.starts_with('/');
+  auto parts = splitPathComponents(isAbs ? pattern.substr(1) : pattern);
+  if (parts.empty())
+  {
+    return {unescapeGlobPattern(pattern)};
+  }
 
-    if (cmd == "exit")
+  std::vector<std::string> bases = {isAbs ? "/" : ""};
+  std::vector<std::string> candidates;
+  std::error_code ec;
+
+  for (size_t idx = 0; idx < parts.size(); ++idx)
+  {
+    std::string_view comp = parts[idx];
+    bool isLast = (idx + 1 == parts.size());
+    std::vector<std::string> nextBases;
+
+    if (!hasGlobMeta(comp))
+    {
+      std::string literal = unescapeGlobPattern(comp);
+      for (const std::string &base : bases)
+      {
+        std::string next = base.empty() ? literal : (base == "/" ? "/" + literal : base + "/" + literal);
+        std::filesystem::path p(next);
+        if (std::filesystem::exists(p, ec))
+        {
+          if (isLast)
+          {
+            candidates.push_back(next);
+          }
+          else if (std::filesystem::is_directory(p, ec))
+          {
+            nextBases.push_back(next);
+          }
+        }
+      }
+    }
+    else
+    {
+      for (const std::string &base : bases)
+      {
+        std::filesystem::path dirPath = base.empty() ? std::filesystem::path(".") : std::filesystem::path(base);
+        if (!std::filesystem::is_directory(dirPath, ec))
+        {
+          continue;
+        }
+        for (const auto &entry : std::filesystem::directory_iterator(dirPath, ec))
+        {
+          std::string name = entry.path().filename().string();
+          std::string full = base.empty() ? name : (base == "/" ? "/" + name : base + "/" + name);
+          if (isLast)
+          {
+            candidates.push_back(full);
+          }
+          else if (entry.is_directory(ec))
+          {
+            nextBases.push_back(full);
+          }
+        }
+      }
+    }
+
+    bases = std::move(nextBases);
+    if (!isLast && bases.empty())
     {
       break;
     }
+  }
 
-    else if (cmd == "echo")
+  if (candidates.empty())
+  {
+    return {unescapeGlobPattern(pattern)};
+  }
+
+  auto matches = expandGlob(pattern, candidates);
+  if (matches.size() == 1 && matches[0] == pattern &&
+      std::find(candidates.begin(), candidates.end(), matches[0]) == candidates.end())
+  {
+    return {unescapeGlobPattern(pattern)};
+  }
+  return matches;
+}
+
+std::pair<std::string, bool> unquoteHereDocDelimiter(std::string_view raw)
+{
+  std::string delim;
+  bool quoted = false;
+  bool inSingle = false;
+  bool inDouble = false;
+
+  for (size_t i = 0; i < raw.size(); ++i)
+  {
+    char c = raw[i];
+    if (inSingle)
     {
-      for (size_t i = 1; i < tokens.size(); i++)
-      {
-        if (i > 1)
-        {
-          cout << " ";
-        }
-
-        cout << tokens[i];
-      }
-
-      cout << endl;
-    }
-    else if (cmd == "pwd")
-    {
-      cout << filesystem::current_path().string() << endl;
-    }
-    else if (cmd == "cd")
-    {
-      string target;
-
-      if (tokens.size() < 2)
-      {
-        target = getenv("HOME");
-      }
-      else if (tokens[1] == "~")
-      {
-        target = getenv("HOME");
-      }
+      if (c == '\'')
+        inSingle = false;
       else
-      {
-        target = tokens[1];
-      }
-
-      try
-      {
-        filesystem::current_path(target);
-      }
-      catch (const filesystem::filesystem_error &)
-      {
-        cout << "cd: " << target << ": No such file or directory" << endl;
-      }
+        delim += c;
+      quoted = true;
+      continue;
     }
-    else if (cmd == "type")
+    if (inDouble)
     {
-      if (tokens.size() < 2)
+      if (c == '"')
       {
-        continue;
+        inDouble = false;
       }
-
-      string target = tokens[1];
-
-      if (isBuiltin(target, builtins))
+      else if (c == '\\' && i + 1 < raw.size())
       {
-        cout << target << " is a shell builtin" << endl;
-      }
-      else
-      {
-        string executable = findExecutable(target);
-
-        if (executable.empty())
+        char next = raw[i + 1];
+        if (next == '$' || next == '`' || next == '"' || next == '\\')
         {
-          cout << target << ": not found" << endl;
+          delim += next;
+          ++i;
         }
         else
         {
-          cout << target << " is " << executable << endl;
+          delim += c;
         }
-      }
-    }
-
-    else
-    {
-      string executable = findExecutable(cmd);
-
-      if (executable.empty())
-      {
-        cout << cmd << ": command not found" << endl;
-
-        continue;
-      }
-
-      pid_t pid = fork();
-
-      if (pid < 0)
-      {
-        cerr << "Failed to fork process" << endl;
-
-        continue;
-      }
-
-      if (pid == 0)
-      {
-        vector<char *> argv;
-
-        for (string &arg : tokens)
-        {
-          argv.push_back(const_cast<char *>(arg.c_str()));
-        }
-
-        argv.push_back(nullptr);
-
-        execvp(executable.c_str(), argv.data());
-
-        cerr << "Failed to execute command" << endl;
-
-        exit(EXIT_FAILURE);
       }
       else
       {
-        int status;
-        waitpid(pid, &status, 0);
+        delim += c;
+      }
+      quoted = true;
+      continue;
+    }
+    if (c == '\'')
+    {
+      inSingle = true;
+      quoted = true;
+    }
+    else if (c == '"')
+    {
+      inDouble = true;
+      quoted = true;
+    }
+    else if (c == '\\' && i + 1 < raw.size())
+    {
+      delim += raw[++i];
+      quoted = true;
+    }
+    else
+    {
+      delim += c;
+    }
+  }
+  return {delim, quoted};
+}
+
+std::string expandHereDocBody(std::string_view body, const VarTable &vars, int lastStatus)
+{
+  std::string out;
+  for (size_t i = 0; i < body.size(); ++i)
+  {
+    char c = body[i];
+    if (c == '\\' && i + 1 < body.size())
+    {
+      char next = body[i + 1];
+      if (next == '$' || next == '\\')
+      {
+        out += next;
+        ++i;
+        continue;
+      }
+    }
+    if (c == '$')
+    {
+      if (i + 1 < body.size() && body[i + 1] == '?')
+      {
+        out += std::to_string(lastStatus);
+        ++i;
+        continue;
+      }
+      if (i + 1 < body.size() && body[i + 1] == '{')
+      {
+        auto closePos = findMatchingBrace(body, i + 1);
+        if (closePos.has_value())
+        {
+          ExpandResult res = expandBracedParam(body.substr(i + 2, *closePos - (i + 2)), vars);
+          if (res.ok)
+          {
+            out += res.output;
+            i = *closePos;
+            continue;
+          }
+        }
+      }
+      size_t nLen = readVarNameLen(body.substr(i + 1));
+      if (nLen > 0)
+      {
+        auto it = vars.find(std::string(body.substr(i + 1, nLen)));
+        if (it != vars.end())
+        {
+          out += it->second;
+        }
+        i += nLen;
+        continue;
+      }
+    }
+    out += c;
+  }
+  return out;
+}
+
+bool allPreExpansionAssignments(const std::vector<std::string> &args, const std::vector<bool> &assignFlags)
+{
+  if (args.empty() || args.size() != assignFlags.size())
+  {
+    return false;
+  }
+  for (bool f : assignFlags)
+  {
+    if (!f)
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool runShellBuiltin(
+    const std::vector<std::string> &args,
+    const std::vector<bool> &assignFlags,
+    ShellState &state,
+    VarTable &vars,
+    HistoryList &history,
+    std::ostream &out,
+    std::ostream &err,
+    bool inParentShell)
+{
+  if (args.empty())
+  {
+    return false;
+  }
+
+  if (allPreExpansionAssignments(args, assignFlags))
+  {
+    for (const std::string &a : args)
+    {
+      std::string varName;
+      std::string_view rhs;
+      if (isAssignmentWord(a, varName, rhs))
+      {
+        vars[varName] = std::string(rhs);
+        if (inParentShell && (varName == "PATH" || varName == "HOME" || varName == "PWD" || varName == "OLDPWD"))
+        {
+          setenv(varName.c_str(), vars[varName].c_str(), 1);
+        }
+      }
+    }
+    state.lastStatus = 0;
+    return true;
+  }
+
+  const std::string &cmd = args[0];
+
+  if (cmd == "unset")
+  {
+    for (size_t i = 1; i < args.size(); ++i)
+    {
+      vars.erase(args[i]);
+      if (inParentShell)
+      {
+        unsetenv(args[i].c_str());
+      }
+    }
+    state.lastStatus = 0;
+    return true;
+  }
+
+  if (cmd == "echo")
+  {
+    for (size_t i = 1; i < args.size(); ++i)
+    {
+      if (i > 1)
+      {
+        out << ' ';
+      }
+      out << args[i];
+    }
+    out << '\n';
+    state.lastStatus = 0;
+    return true;
+  }
+
+  if (cmd == "type")
+  {
+    if (args.size() < 2)
+    {
+      state.lastStatus = 0;
+      return true;
+    }
+    int status = 0;
+    std::string pathEnv;
+    if (auto it = vars.find("PATH"); it != vars.end())
+    {
+      pathEnv = it->second;
+    }
+    for (size_t i = 1; i < args.size(); ++i)
+    {
+      const std::string &target = args[i];
+      if (isBuiltin(target))
+      {
+        out << target << " is a shell builtin\n";
+      }
+      else
+      {
+        std::string executable = findExecutable(target, pathEnv);
+        if (executable.empty())
+        {
+          out << target << ": not found\n";
+          status = 1;
+        }
+        else
+        {
+          out << target << " is " << executable << '\n';
+        }
+      }
+    }
+    state.lastStatus = status;
+    return true;
+  }
+
+  if (cmd == "history")
+  {
+    if (args.size() >= 2 && args[1] == "-c")
+    {
+      history.clear();
+    }
+    else
+    {
+      history.printListing(out);
+    }
+    state.lastStatus = 0;
+    return true;
+  }
+
+  if (dispatchBuiltin(args, state, out, err))
+  {
+    if (cmd == "cd" && state.lastStatus == 0)
+    {
+      vars["PWD"] = state.pwd;
+      if (state.oldpwd.has_value())
+      {
+        vars["OLDPWD"] = *state.oldpwd;
+      }
+      if (inParentShell)
+      {
+        std::error_code ec;
+        std::filesystem::current_path(state.pwd, ec);
+        setenv("PWD", state.pwd.c_str(), 1);
+        if (state.oldpwd.has_value())
+        {
+          setenv("OLDPWD", state.oldpwd->c_str(), 1);
+        }
+      }
+    }
+    return true;
+  }
+
+  return false;
+}
+
+bool applyChildRedirections(
+    const std::vector<Redirection> &redirects,
+    const std::vector<std::string> &stageHereDocs)
+{
+  size_t hdIdx = 0;
+
+  for (const Redirection &r : redirects)
+  {
+    if (r.op == TokenKind::RedirectIn)
+    {
+      int fd = open(r.target.c_str(), O_RDONLY);
+      if (fd < 0)
+      {
+        std::cerr << r.target << ": " << std::strerror(errno) << '\n';
+        return false;
+      }
+      if (fd != r.fd)
+      {
+        if (dup2(fd, r.fd) < 0)
+        {
+          std::cerr << "dup2: " << std::strerror(errno) << '\n';
+          close(fd);
+          return false;
+        }
+        close(fd);
+      }
+    }
+    else if (r.op == TokenKind::RedirectOut || r.op == TokenKind::RedirectAppend)
+    {
+      int flags = O_WRONLY | O_CREAT | (r.op == TokenKind::RedirectAppend ? O_APPEND : O_TRUNC);
+      int fd = open(r.target.c_str(), flags, 0644);
+      if (fd < 0)
+      {
+        std::cerr << r.target << ": " << std::strerror(errno) << '\n';
+        return false;
+      }
+      if (fd != r.fd)
+      {
+        if (dup2(fd, r.fd) < 0)
+        {
+          std::cerr << "dup2: " << std::strerror(errno) << '\n';
+          close(fd);
+          return false;
+        }
+        close(fd);
+      }
+    }
+    else if (r.op == TokenKind::HereDoc || r.op == TokenKind::HereDocStrip)
+    {
+      const std::string &body = (hdIdx < stageHereDocs.size()) ? stageHereDocs[hdIdx++] : std::string{};
+      int hdPipe[2];
+      if (pipe(hdPipe) < 0)
+      {
+        std::cerr << "pipe: " << std::strerror(errno) << '\n';
+        return false;
+      }
+      pid_t writerPid = fork();
+      if (writerPid < 0)
+      {
+        std::cerr << "fork: " << std::strerror(errno) << '\n';
+        close(hdPipe[0]);
+        close(hdPipe[1]);
+        return false;
+      }
+      if (writerPid == 0)
+      {
+        close(hdPipe[0]);
+        size_t written = 0;
+        while (written < body.size())
+        {
+          ssize_t n = write(hdPipe[1], body.data() + written, body.size() - written);
+          if (n <= 0)
+          {
+            break;
+          }
+          written += static_cast<size_t>(n);
+        }
+        close(hdPipe[1]);
+        _exit(0);
+      }
+      close(hdPipe[1]);
+      if (hdPipe[0] != r.fd)
+      {
+        if (dup2(hdPipe[0], r.fd) < 0)
+        {
+          std::cerr << "dup2: " << std::strerror(errno) << '\n';
+          close(hdPipe[0]);
+          return false;
+        }
+        close(hdPipe[0]);
+      }
+    }
+    else if (r.op == TokenKind::DupOut || r.op == TokenKind::DupIn)
+    {
+      if (r.target == "-")
+      {
+        close(r.fd);
+      }
+      else
+      {
+        int srcFd = -1;
+        auto [ptr, ec] = std::from_chars(r.target.data(), r.target.data() + r.target.size(), srcFd);
+        if (ec != std::errc{} || ptr != r.target.data() + r.target.size() || srcFd < 0)
+        {
+          std::cerr << r.target << ": ambiguous redirect\n";
+          return false;
+        }
+        if (dup2(srcFd, r.fd) < 0)
+        {
+          std::cerr << srcFd << ": Bad file descriptor\n";
+          return false;
+        }
       }
     }
   }
 
-  return 0;
+  return true;
+}
+
+size_t countHereDocsInRaw(const std::vector<RawToken> &rawTokens)
+{
+  size_t count = 0;
+  for (const RawToken &rt : rawTokens)
+  {
+    if (rt.kind == TokenKind::HereDoc || rt.kind == TokenKind::HereDocStrip)
+    {
+      ++count;
+    }
+  }
+  return count;
+}
+
+int executePipelineItem(
+    const std::vector<RawToken> &rawTokens,
+    const std::vector<HereDocBody> &allHereDocs,
+    size_t &hereDocCursor,
+    ShellState &state,
+    VarTable &vars,
+    HistoryList &history)
+{
+  std::vector<Token> tokens;
+  std::vector<bool> tokenAssignFlags;
+  bool nextIsRedirTarget = false;
+
+  for (const RawToken &rt : rawTokens)
+  {
+    if (rt.kind != TokenKind::Word)
+    {
+      tokens.push_back({rt.kind, rt.raw, false});
+      tokenAssignFlags.push_back(false);
+      nextIsRedirTarget = isRedirectOp(rt.kind);
+      continue;
+    }
+
+    std::string assignName;
+    std::string_view assignRhs;
+    bool isAssign = !nextIsRedirTarget && isAssignmentWord(rt.raw, assignName, assignRhs);
+
+    std::vector<LexedWord> expanded;
+    std::string expErr;
+    if (!expandWordToWords(rt.raw, vars, state.lastStatus, !nextIsRedirTarget && !isAssign, expanded, expErr))
+    {
+      std::cerr << expErr << '\n';
+      return 1;
+    }
+
+    for (LexedWord &w : expanded)
+    {
+      if (!nextIsRedirTarget && !isAssign && w.hasUnquotedGlob)
+      {
+        auto matches = expandGlobForFilesystem(w.globPattern);
+        for (std::string &m : matches)
+        {
+          tokens.push_back({TokenKind::Word, std::move(m), w.hadQuotes});
+          tokenAssignFlags.push_back(false);
+        }
+      }
+      else
+      {
+        tokens.push_back({TokenKind::Word, std::move(w.text), w.hadQuotes});
+        tokenAssignFlags.push_back(isAssign);
+      }
+    }
+    nextIsRedirTarget = false;
+  }
+
+  auto pipeRes = parsePipeline(tokens);
+  if (!pipeRes.ok)
+  {
+    std::cerr << pipeRes.error << '\n';
+    return 2;
+  }
+  if (pipeRes.commands.empty())
+  {
+    return state.lastStatus;
+  }
+
+  const size_t n = pipeRes.commands.size();
+  std::vector<ParseRedirectsResult> stages;
+  std::vector<std::vector<bool>> stageAssignFlags;
+  std::vector<std::vector<std::string>> stageHereDocs(n);
+  stages.reserve(n);
+  stageAssignFlags.reserve(n);
+
+  size_t tokPos = 0;
+  for (size_t i = 0; i < n; ++i)
+  {
+    const auto &cmdTokens = pipeRes.commands[i];
+    auto redirRes = parseRedirects(cmdTokens);
+    if (!redirRes.ok)
+    {
+      std::cerr << redirRes.error << '\n';
+      return 2;
+    }
+
+    std::vector<bool> argAssigns;
+    bool skipRedirTarget = false;
+    for (size_t k = 0; k < cmdTokens.size(); ++k)
+    {
+      const Token &t = cmdTokens[k];
+      if (t.kind == TokenKind::Word)
+      {
+        if (!skipRedirTarget)
+        {
+          argAssigns.push_back(tokenAssignFlags[tokPos + k]);
+        }
+        skipRedirTarget = false;
+      }
+      else
+      {
+        skipRedirTarget = isRedirectOp(t.kind);
+      }
+    }
+    tokPos += cmdTokens.size() + 1; // +1 skips the '|' token
+
+    for (const Redirection &r : redirRes.redirects)
+    {
+      if (r.op == TokenKind::HereDoc || r.op == TokenKind::HereDocStrip)
+      {
+        if (hereDocCursor < allHereDocs.size())
+        {
+          const HereDocBody &hd = allHereDocs[hereDocCursor++];
+          stageHereDocs[i].push_back(
+              hd.expand ? expandHereDocBody(hd.body, vars, state.lastStatus) : hd.body);
+        }
+      }
+    }
+
+    stages.push_back(std::move(redirRes));
+    stageAssignFlags.push_back(std::move(argAssigns));
+  }
+
+  // Builtins and assignments run in-shell ONLY when alone and without redirections.
+  if (n == 1 && stages[0].redirects.empty())
+  {
+    if (runShellBuiltin(stages[0].args, stageAssignFlags[0], state, vars, history, std::cout, std::cerr, true))
+    {
+      return state.lastStatus;
+    }
+  }
+
+  std::vector<std::array<int, 2>> pipes(n > 1 ? n - 1 : 0);
+  for (size_t i = 0; i + 1 < n; ++i)
+  {
+    if (pipe(pipes[i].data()) < 0)
+    {
+      std::cerr << "pipe: " << std::strerror(errno) << '\n';
+      for (size_t j = 0; j < i; ++j)
+      {
+        close(pipes[j][0]);
+        close(pipes[j][1]);
+      }
+      return 1;
+    }
+  }
+
+  std::string pathEnv;
+  if (auto it = vars.find("PATH"); it != vars.end())
+  {
+    pathEnv = it->second;
+  }
+
+  std::vector<pid_t> pids;
+  pids.reserve(n);
+
+  for (size_t i = 0; i < n; ++i)
+  {
+    pid_t pid = fork();
+    if (pid < 0)
+    {
+      std::cerr << "fork: " << std::strerror(errno) << '\n';
+      for (auto &p : pipes)
+      {
+        close(p[0]);
+        close(p[1]);
+      }
+      for (pid_t childPid : pids)
+      {
+        waitpid(childPid, nullptr, 0);
+      }
+      return 1;
+    }
+
+    if (pid == 0)
+    {
+      if (i > 0)
+      {
+        if (dup2(pipes[i - 1][0], STDIN_FILENO) < 0)
+        {
+          std::cerr << "dup2: " << std::strerror(errno) << '\n';
+          _exit(1);
+        }
+      }
+      if (i + 1 < n)
+      {
+        if (dup2(pipes[i][1], STDOUT_FILENO) < 0)
+        {
+          std::cerr << "dup2: " << std::strerror(errno) << '\n';
+          _exit(1);
+        }
+      }
+      for (auto &p : pipes)
+      {
+        close(p[0]);
+        close(p[1]);
+      }
+
+      if (!applyChildRedirections(stages[i].redirects, stageHereDocs[i]))
+      {
+        _exit(1);
+      }
+
+      const auto &args = stages[i].args;
+      if (args.empty())
+      {
+        _exit(0);
+      }
+
+      if (runShellBuiltin(args, stageAssignFlags[i], state, vars, history, std::cout, std::cerr, false))
+      {
+        std::cout.flush();
+        std::cerr.flush();
+        _exit(state.shouldExit ? state.exitCode : state.lastStatus);
+      }
+
+      std::string executable = findExecutable(args[0], pathEnv);
+      if (executable.empty())
+      {
+        std::cerr << args[0] << ": command not found\n";
+        _exit(127);
+      }
+
+      std::vector<char *> argv;
+      argv.reserve(args.size() + 1);
+      for (const std::string &arg : args)
+      {
+        argv.push_back(const_cast<char *>(arg.c_str()));
+      }
+      argv.push_back(nullptr);
+
+      execvp(executable.c_str(), argv.data());
+      std::cerr << args[0] << ": " << std::strerror(errno) << '\n';
+      _exit(127);
+    }
+
+    pids.push_back(pid);
+  }
+
+  for (auto &p : pipes)
+  {
+    close(p[0]);
+    close(p[1]);
+  }
+
+  int lastExit = 0;
+  for (size_t i = 0; i < pids.size(); ++i)
+  {
+    int status = 0;
+    if (waitpid(pids[i], &status, 0) >= 0 && i + 1 == pids.size())
+    {
+      if (WIFEXITED(status))
+      {
+        lastExit = WEXITSTATUS(status);
+      }
+      else if (WIFSIGNALED(status))
+      {
+        lastExit = 128 + WTERMSIG(status);
+      }
+    }
+  }
+
+  return lastExit;
+}
+
+} // namespace
+
+int main()
+{
+  std::cout << std::unitbuf;
+  std::cerr << std::unitbuf;
+
+  ShellState state;
+  std::error_code cwdEc;
+  auto cwd = std::filesystem::current_path(cwdEc);
+  state.pwd = cwdEc ? "/" : cwd.string();
+
+  const char *homeEnv = std::getenv("HOME");
+  state.home = (homeEnv != nullptr) ? std::string(homeEnv) : state.pwd;
+  state.isDirectory = [](const std::string &dir) {
+    std::error_code ec;
+    return std::filesystem::is_directory(dir, ec);
+  };
+
+  VarTable vars;
+  if (environ != nullptr)
+  {
+    for (char **env = environ; *env != nullptr; ++env)
+    {
+      std::string_view entry(*env);
+      size_t eq = entry.find('=');
+      if (eq != std::string_view::npos && eq > 0)
+      {
+        vars[std::string(entry.substr(0, eq))] = std::string(entry.substr(eq + 1));
+      }
+    }
+  }
+  vars["HOME"] = state.home;
+  vars["PWD"] = state.pwd;
+
+  HistoryList history;
+
+  while (!state.shouldExit)
+  {
+    std::cout << "$ ";
+
+    std::string line;
+    if (!std::getline(std::cin, line))
+    {
+      break;
+    }
+
+    auto histRes = expandHistory(line, history.entries());
+    if (!histRes.ok)
+    {
+      std::cerr << histRes.error << '\n';
+      state.lastStatus = 1;
+      continue;
+    }
+    if (histRes.expanded != line)
+    {
+      std::cout << histRes.expanded << '\n';
+    }
+    history.record(histRes.expanded);
+
+    std::string lexErr;
+    auto rawTokens = rawTokenize(histRes.expanded, lexErr);
+    if (!lexErr.empty())
+    {
+      std::cerr << lexErr << '\n';
+      state.lastStatus = 2;
+      continue;
+    }
+    if (rawTokens.empty())
+    {
+      continue;
+    }
+
+    // Collect heredocs from stdin before executing command list items.
+    std::vector<Token> hdTokens;
+    hdTokens.reserve(rawTokens.size());
+    for (size_t i = 0; i < rawTokens.size(); ++i)
+    {
+      const RawToken &rt = rawTokens[i];
+      if ((rt.kind == TokenKind::HereDoc || rt.kind == TokenKind::HereDocStrip) &&
+          i + 1 < rawTokens.size() && rawTokens[i + 1].kind == TokenKind::Word)
+      {
+        hdTokens.push_back({rt.kind, rt.raw, false});
+        auto [delim, quoted] = unquoteHereDocDelimiter(rawTokens[i + 1].raw);
+        hdTokens.push_back({TokenKind::Word, std::move(delim), quoted});
+        ++i;
+      }
+      else
+      {
+        hdTokens.push_back({rt.kind, rt.raw, false});
+      }
+    }
+
+    auto hdRes = collectHereDocs(hdTokens, std::cin);
+    if (!hdRes.ok)
+    {
+      std::cerr << hdRes.error << '\n';
+      state.lastStatus = 2;
+      continue;
+    }
+
+    // Split rawTokens into command-list items using parseCommandList.
+    std::vector<Token> listTokens;
+    listTokens.reserve(rawTokens.size());
+    for (size_t i = 0; i < rawTokens.size(); ++i)
+    {
+      TokenKind k = isListConnector(rawTokens[i].kind) ? rawTokens[i].kind : TokenKind::Word;
+      listTokens.push_back({k, std::to_string(i), false});
+    }
+
+    auto listRes = parseCommandList(listTokens);
+    if (!listRes.ok)
+    {
+      std::cerr << listRes.error << '\n';
+      state.lastStatus = 2;
+      continue;
+    }
+
+    size_t hereDocCursor = 0;
+    ListConnector prev = ListConnector::Semi;
+
+    for (const ListItem &item : listRes.items)
+    {
+      std::vector<RawToken> itemRaw;
+      itemRaw.reserve(item.words.size());
+      for (const std::string &idxStr : item.words)
+      {
+        size_t idx = std::stoul(idxStr);
+        itemRaw.push_back(rawTokens[idx]);
+      }
+
+      bool shouldRun = (prev == ListConnector::Semi) ||
+                       (prev == ListConnector::And && state.lastStatus == 0) ||
+                       (prev == ListConnector::Or && state.lastStatus != 0);
+
+      if (shouldRun)
+      {
+        state.lastStatus = executePipelineItem(
+            itemRaw, hdRes.heredocs, hereDocCursor, state, vars, history);
+        if (state.shouldExit)
+        {
+          break;
+        }
+      }
+      else
+      {
+        hereDocCursor += countHereDocsInRaw(itemRaw);
+      }
+
+      prev = item.nextConnector;
+    }
+  }
+
+  return state.shouldExit ? state.exitCode : state.lastStatus;
 }

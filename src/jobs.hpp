@@ -126,6 +126,11 @@ public:
     }
 
     Job &job = jobs_.at(*idOpt);
+    if (job.state == JobState::Done)
+    {
+      err << "bash: bg: job has terminated\n";
+      return false;
+    }
     if (job.state == JobState::Running)
     {
       err << "bash: bg: job " << job.id << " already in background\n";
@@ -147,6 +152,11 @@ public:
     }
 
     Job &job = jobs_.at(*idOpt);
+    if (job.state == JobState::Done)
+    {
+      err << "bash: fg: job has terminated\n";
+      return false;
+    }
     job.state = JobState::Foreground;
     touch(job.id);
     out << job.command << '\n';

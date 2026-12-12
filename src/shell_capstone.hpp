@@ -419,9 +419,77 @@ public:
       return {true, {}, ""};
     }
 
+    struct RawListSegment
+    {
+      std::vector<RawToken> tokens;
+      TokenKind nextConnector = TokenKind::Semi;
+      bool hasNext = false;
+    };
+
+    std::vector<RawListSegment> segments;
+    std::vector<RawToken> currentSeg;
+    for (const RawToken &rt : rawTokens)
+    {
+      if (rt.kind == TokenKind::And || rt.kind == TokenKind::Or || rt.kind == TokenKind::Semi)
+      {
+        if (currentSeg.empty())
+        {
+          return {false, {}, "syntax error near unexpected token `" + rt.raw + "'"};
+        }
+        segments.push_back({std::move(currentSeg), rt.kind, true});
+        currentSeg.clear();
+      }
+      else
+      {
+        currentSeg.push_back(rt);
+      }
+    }
+    if (!currentSeg.empty())
+    {
+      segments.push_back({std::move(currentSeg), TokenKind::Semi, false});
+    }
+    else if (!segments.empty() && segments.back().hasNext && segments.back().nextConnector != TokenKind::Semi)
+    {
+      return {false, {}, "syntax error near unexpected token `newline'"};
+    }
+
+    std::vector<std::string> allPlanLines;
+    TokenKind prevConnector = TokenKind::Semi;
+
+    for (size_t segIdx = 0; segIdx < segments.size(); ++segIdx)
+    {
+      bool shouldRun = (segIdx == 0) ||
+                       (prevConnector == TokenKind::Semi) ||
+                       (prevConnector == TokenKind::And && state_.lastStatus == 0) ||
+                       (prevConnector == TokenKind::Or && state_.lastStatus != 0);
+      prevConnector = segments[segIdx].nextConnector;
+
+      if (!shouldRun)
+      {
+        continue;
+      }
+
+      auto segRes = runListSegment(segments[segIdx].tokens, out, err);
+      if (!segRes.ok)
+      {
+        return segRes;
+      }
+      for (std::string &pl : segRes.planLines)
+      {
+        allPlanLines.push_back(std::move(pl));
+      }
+    }
+
+    return {true, std::move(allPlanLines), ""};
+  }
+
+private:
+  CapstoneResult runListSegment(const std::vector<RawToken> &rawTokens, std::ostream &out, std::ostream &err)
+  {
     // Expand each RawToken into typed Tokens (carrying glob metadata per word).
     std::vector<Token> tokens;
     std::vector<LexedWord> wordMeta;
+    std::vector<bool> tokenAssignFlags;
     bool nextIsRedirTarget = false;
 
     for (const RawToken &rt : rawTokens)
@@ -430,6 +498,7 @@ public:
       {
         tokens.push_back({rt.kind, rt.raw, false});
         wordMeta.push_back({});
+        tokenAssignFlags.push_back(false);
         nextIsRedirTarget = isRedirectOp(rt.kind);
         continue;
       }
@@ -454,12 +523,14 @@ public:
           {
             tokens.push_back({TokenKind::Word, m, w.hadQuotes});
             wordMeta.push_back({m, m, w.hadQuotes, false, false});
+            tokenAssignFlags.push_back(false);
           }
         }
         else
         {
           tokens.push_back({TokenKind::Word, w.text, w.hadQuotes});
           wordMeta.push_back(w);
+          tokenAssignFlags.push_back(isAssign);
         }
       }
       nextIsRedirTarget = false;
@@ -492,15 +563,12 @@ public:
     if (n == 1 && stages[0].redirects.empty())
     {
       const auto &args = stages[0].args;
-      bool allAssignments = !args.empty();
-      for (const std::string &a : args)
+      bool allAssignments = !args.empty() && args.size() == tokenAssignFlags.size();
+      for (size_t i = 0; allAssignments && i < args.size(); ++i)
       {
-        std::string varName;
-        std::string_view rhs;
-        if (!isAssignmentWord(a, varName, rhs))
+        if (!tokenAssignFlags[i])
         {
           allAssignments = false;
-          break;
         }
       }
       if (allAssignments)
@@ -561,6 +629,10 @@ public:
         {
           fds[r.fd] = "append:" + r.target;
         }
+        else if (r.op == TokenKind::HereDoc || r.op == TokenKind::HereDocStrip)
+        {
+          fds[r.fd] = "heredoc";
+        }
         else if (r.op == TokenKind::DupOut || r.op == TokenKind::DupIn)
         {
           if (r.target == "-")
@@ -601,9 +673,15 @@ private:
   std::vector<std::string> expandGlobForShell(std::string_view pattern) const
   {
     bool isAbs = pattern.starts_with('/');
+    bool hasTrailingSlash = pattern.size() > 1 && pattern.back() == '/';
     std::string fullPat = isAbs
                               ? std::string(pattern)
                               : (state_.pwd == "/" ? "/" : state_.pwd + "/") + std::string(pattern);
+    fullPat = normalizePath(fullPat);
+    if (hasTrailingSlash && fullPat != "/")
+    {
+      fullPat += '/';
+    }
     auto matches = expandGlob(fullPat, files_);
     if (matches.size() == 1 && matches[0] == fullPat)
     {

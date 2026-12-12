@@ -80,6 +80,11 @@ inline CollectHereDocsResult collectHereDocs(const std::vector<Token> &tokens, s
 
     while (std::getline(input, line))
     {
+      if (!line.empty() && line.back() == '\r')
+      {
+        line.pop_back();
+      }
+
       if (spec.stripTabs)
       {
         line = stripLeadingTabs(line);

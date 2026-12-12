@@ -11,17 +11,17 @@
 namespace sigmodel
 {
 
-constexpr int SIGHUP = 1;
-constexpr int SIGINT = 2;
-constexpr int SIGQUIT = 3;
-constexpr int SIGKILL = 9;
-constexpr int SIGUSR1 = 10;
-constexpr int SIGPIPE = 13;
-constexpr int SIGTERM = 15;
-constexpr int SIGCHLD = 17;
-constexpr int SIGCONT = 18;
-constexpr int SIGSTOP = 19;
-constexpr int SIGTSTP = 20;
+constexpr int kSigHup = 1;
+constexpr int kSigInt = 2;
+constexpr int kSigQuit = 3;
+constexpr int kSigKill = 9;
+constexpr int kSigUsr1 = 10;
+constexpr int kSigPipe = 13;
+constexpr int kSigTerm = 15;
+constexpr int kSigChld = 17;
+constexpr int kSigCont = 18;
+constexpr int kSigStop = 19;
+constexpr int kSigTstp = 20;
 
 enum class SignalDisposition
 {
@@ -59,7 +59,7 @@ struct SignalProcess
 
   bool setDisposition(int sig, SignalDisposition disp)
   {
-    if (sig == SIGKILL || sig == SIGSTOP)
+    if (sig == kSigKill || sig == kSigStop)
     {
       return false;
     }
@@ -69,7 +69,7 @@ struct SignalProcess
 
   SignalDisposition getDisposition(int sig) const
   {
-    if (sig == SIGKILL || sig == SIGSTOP)
+    if (sig == kSigKill || sig == kSigStop)
     {
       return SignalDisposition::Default;
     }
@@ -117,27 +117,32 @@ inline SignalOutcome deliverSignal(SignalProcess &proc, int sig)
     return SignalOutcome::NoEffect;
   }
 
-  if (sig == SIGKILL)
+  if (sig == kSigKill)
   {
     proc.state = SignalProcState::Terminated;
-    proc.termSignal = SIGKILL;
+    proc.termSignal = kSigKill;
     return SignalOutcome::Terminated;
   }
 
-  if (sig == SIGSTOP)
+  if (sig == kSigStop)
   {
     proc.state = SignalProcState::Stopped;
     return SignalOutcome::Stopped;
   }
 
-  if (sig == SIGCONT)
+  if (sig == kSigCont)
   {
     if (proc.state == SignalProcState::Stopped)
     {
       proc.state = SignalProcState::Running;
       return SignalOutcome::Continued;
     }
-    if (proc.getDisposition(SIGCONT) == SignalDisposition::Handler)
+    SignalDisposition contDisp = proc.getDisposition(kSigCont);
+    if (contDisp == SignalDisposition::Ignore)
+    {
+      return SignalOutcome::Ignored;
+    }
+    if (contDisp == SignalDisposition::Handler)
     {
       return SignalOutcome::Caught;
     }
@@ -159,11 +164,11 @@ inline SignalOutcome deliverSignal(SignalProcess &proc, int sig)
     return SignalOutcome::Caught;
   }
 
-  if (sig == SIGCHLD)
+  if (sig == kSigChld)
   {
     return SignalOutcome::Ignored;
   }
-  if (sig == SIGTSTP)
+  if (sig == kSigTstp)
   {
     proc.state = SignalProcState::Stopped;
     return SignalOutcome::Stopped;

@@ -146,12 +146,17 @@ public:
       return true;
     }
 
-    if (sig == 1 || sig == 2 || sig == 9 || sig == 15)
+    if (sig < 0)
     {
-      return terminate(pid, 0, sig);
+      return false;
     }
 
-    return true;
+    if (sig == 17 || sig == 18 || sig == 19 || sig == 20)
+    {
+      return true;
+    }
+
+    return terminate(pid, 0, sig);
   }
 
   std::optional<Process> get(int pid) const

@@ -93,6 +93,12 @@ inline void runCd(const std::vector<std::string> &args, ShellState &state, std::
 
   if (args.size() == 1)
   {
+    if (state.home.empty())
+    {
+      err << "cd: HOME not set\n";
+      state.lastStatus = 1;
+      return;
+    }
     rawTarget = state.home;
     typedArg = state.home;
   }
@@ -110,11 +116,23 @@ inline void runCd(const std::vector<std::string> &args, ShellState &state, std::
   }
   else if (args[1] == "~")
   {
+    if (state.home.empty())
+    {
+      err << "cd: HOME not set\n";
+      state.lastStatus = 1;
+      return;
+    }
     rawTarget = state.home;
     typedArg = args[1];
   }
   else if (args[1].starts_with("~/"))
   {
+    if (state.home.empty())
+    {
+      err << "cd: HOME not set\n";
+      state.lastStatus = 1;
+      return;
+    }
     rawTarget = state.home + args[1].substr(1);
     typedArg = args[1];
   }
@@ -167,9 +185,18 @@ inline void runExit(const std::vector<std::string> &args, ShellState &state, std
   long long value = 0;
   const char *begin = arg.data();
   const char *end = begin + arg.size();
+  bool invalidLeadingPlus = false;
+  if (begin < end && *begin == '+')
+  {
+    ++begin;
+    if (begin == end || *begin < '0' || *begin > '9')
+    {
+      invalidLeadingPlus = true;
+    }
+  }
   auto [ptr, ec] = std::from_chars(begin, end, value);
 
-  if (ec != std::errc{} || ptr != end)
+  if (invalidLeadingPlus || ec != std::errc{} || ptr != end)
   {
     err << "exit: " << arg << ": numeric argument required\n";
     state.lastStatus = 2;

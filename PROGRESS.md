@@ -237,3 +237,21 @@
 
 ### Verification
 - Compiled and ran `test_jobs.cpp` (4 test groups covering exact line formatting, Ctrl-Z MRU promotion, `bg` / `fg` / already-in-background, background `Done`/`Exit N` vs silent foreground completion, ID reuse vs PID growth, and spec error messages) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
+
+---
+
+## 2026-12-12 — Full Audit Fixes & `src/main.cpp` Integration
+
+### Changes Made
+- **[CMakeLists.txt](file:///d:/codecrafters-shell-cpp/CMakeLists.txt)**: Removed unused `readline` link target.
+- **[src/main.cpp](file:///d:/codecrafters-shell-cpp/src/main.cpp)**:
+  - Removed unused `struct Command`, guarded `std::getenv("HOME")` against `nullptr`, and updated `findExecutable()` to resolve `/` paths directly and skip directories.
+  - Integrated `HistoryList`, `expandHistory()`, `rawTokenize()`, `expandWordToWords()`, `expandGlob()`, `parseCommandList()`, `parsePipeline()`, `parseRedirects()`, `collectHereDocs()`, and `builtins.hpp` (`ShellState`, `dispatchBuiltin()`), backed by POSIX `pipe`, `fork`, `dup2`, `open`, `execvp`, `_exit(127)`, and `waitpid`.
+- **[src/history.hpp](file:///d:/codecrafters-shell-cpp/src/history.hpp)**: Fixed empty-prefix `!` expansion before delimiters and replaced `splitHistoryWords()` with a quote/escape-aware word splitter.
+- **[src/signals_model.hpp](file:///d:/codecrafters-shell-cpp/src/signals_model.hpp)**: Renamed `SIGHUP`..`SIGTSTP` constants to `kSigHup`..`kSigTstp` to avoid `<csignal>`/`<signal.h>` macro collisions, and returned `SignalOutcome::Ignored` for `kSigCont` when `Running` and `Ignore`.
+- **[src/shell_capstone.hpp](file:///d:/codecrafters-shell-cpp/src/shell_capstone.hpp)**: Tracked pre-expansion assignment flags on `rawTokens`, split command lists (`&&`, `||`, `;`) before `parsePipeline()`, handled `HereDoc`/`HereDocStrip` in descriptor state, and normalized `.`/`..` in `expandGlobForShell()`.
+- **[src/heredoc.hpp](file:///d:/codecrafters-shell-cpp/src/heredoc.hpp)**, **[src/cmdsub.hpp](file:///d:/codecrafters-shell-cpp/src/cmdsub.hpp)**, **[src/glob.hpp](file:///d:/codecrafters-shell-cpp/src/glob.hpp)**, **[src/jobs.hpp](file:///d:/codecrafters-shell-cpp/src/jobs.hpp)**, **[src/process_model.hpp](file:///d:/codecrafters-shell-cpp/src/process_model.hpp)**, **[src/builtins.hpp](file:///d:/codecrafters-shell-cpp/src/builtins.hpp)**, **[src/redirect_applier.hpp](file:///d:/codecrafters-shell-cpp/src/redirect_applier.hpp)**: Fixed CRLF heredoc handling, double-quote `\` & unclosed-quote errors in `cmdsub`, trailing `/` in `glob`, `JobState::Done` rejection in `bg`/`fg`, fatal signal coverage in `ProcessTable::kill`, empty `home`/`+N` in `builtins`, and `HereDoc`/`HereDocStrip` in `applyRedirects()`.
+- Deleted stray `src/main.exe`.
+
+### Verification
+- All 15 `src/*.hpp` header test suites compiled and passed with `g++ -std=c++23 -Wall -Wextra -Werror` (exit `0`).

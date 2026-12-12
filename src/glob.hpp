@@ -168,6 +168,10 @@ inline std::vector<std::string_view> splitPathComponents(std::string_view path)
     parts.push_back(path.substr(i, slash - i));
     i = slash + 1;
   }
+  if (!path.empty() && path.back() == '/')
+  {
+    parts.push_back(std::string_view{});
+  }
   return parts;
 }
 
