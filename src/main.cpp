@@ -271,7 +271,7 @@ std::pair<std::string, bool> unquoteHereDocDelimiter(std::string_view raw)
   return {delim, quoted};
 }
 
-std::string expandHereDocBody(std::string_view body, const VarTable &vars, int lastStatus)
+std::string expandHereDocBody(std::string_view body, VarTable &vars, int lastStatus)
 {
   std::string out;
   for (size_t i = 0; i < body.size(); ++i)
