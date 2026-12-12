@@ -137,3 +137,17 @@
 - `terminate(pid, code, sig)`: reparents all non-`Gone` children to `init` (`1`, immediately reaping any `Zombie` children), and transitions `pid` to `Gone` if `ppid == 1` or `Zombie` otherwise.
 - `wait(ppid)`: inspects only direct non-`Gone` children; returns `Echild` if none, `Blocked` if all `Running`, or reaps the lowest-pid `Zombie` and returns its shell status (`$?`).
 - `kill(pid, sig)`: fails on `Gone`/missing; `0` checks existence; `Zombie` succeeds unchanged; `1, 2, 9, 15` terminate `Running` processes; other signals do nothing.
+
+---
+
+## Stage: Wiring a Pipeline (`pipe` and `dup2`)
+**Status:** Implemented & Verified
+
+### Requirements
+- Add a standalone `planPipeline()` helper in `src/pipe_planner.hpp` without changing `main()` execution yet.
+- Allocate pipe file descriptors using the lowest free integer `>= 3` (tracking open descriptors, never a monotonic counter).
+- For each stage `k` of `n` commands:
+  - Create `PIPE r w` before forking if `k < n - 1`.
+  - Emit `CHILD k <words>`, `DUP2` (input `prevRead -> 0` first, then output `w -> 1`), ascending `CLOSE <fd>` for every open descriptor `>= 3` at fork time, and `EXEC <program>`.
+  - Parent closes `prevRead` (if any) then `w` (if any) via `PARENT CLOSE <fd>`, keeping only `r` for the next stage.
+- Finish with `PARENT WAIT <n>`, and reject any empty command as a syntax error.

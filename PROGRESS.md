@@ -136,3 +136,18 @@
 
 ### Verification
 - Compiled and ran `test_process_model.cpp` (4 test groups covering `fork`/`exec`/`wait`, exit-code wrapping, lowest-pid zombie reaping, signals `0/2/9/10/15`, grandchildren isolation, and `init` orphan reparenting) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
+
+---
+
+## 2026-12-12 — Stage: Wiring a Pipeline (`pipe` and `dup2`)
+
+### Changes Made
+- **[src/pipe_planner.hpp](file:///d:/codecrafters-shell-cpp/src/pipe_planner.hpp)**:
+  - Added `PipePlanResult` and `planPipeline()`.
+  - Allocates pipe descriptors using the lowest free integer `>= 3`, emits `PIPE`, `CHILD`, `DUP2` (input then output), ascending `CLOSE` (`>= 3`), `EXEC`, `PARENT CLOSE` (`prevRead` then `w`), and `PARENT WAIT`.
+  - Rejects empty pipelines or empty command slots with a syntax error.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the Wiring a Pipeline (`pipe` and `dup2`) task requirements.
+
+### Verification
+- Compiled and ran `test_pipe_planner.cpp` (4 test groups covering 1-stage, 2-stage `ls | wc -l`, 3-stage `a | b | c` descriptor reuse, and empty-command syntax errors) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
