@@ -223,3 +223,18 @@
 
 ### Verification
 - Compiled and ran `test_capstone.cpp` (6 test groups covering `X='a|b'` syntax safety, unquoted vs quoted/escaped globbing, empty unquoted vs `""` survival, assignment space preservation & `unset`, `cd` alone vs in a pipeline, and left-to-right redirection ordering without globbing targets) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
+
+---
+
+## 2026-12-12 — Stage: Job Control (`fg`, `bg`, `jobs`)
+
+### Changes Made
+- **[src/jobs.hpp](file:///d:/codecrafters-shell-cpp/src/jobs.hpp)**:
+  - Added `JobState`, `Job`, `formatJobLine()`, and `JobTable`.
+  - Tracks MRU recency (`+` current, `-` previous, `' '` others) across start, stop (Ctrl-Z), and `fg`/`bg` resume; reuses job IDs while keeping PIDs monotonically increasing.
+  - Formats `[id]<marker>  <state padded to 23> <cmd>[ &]`, reports background `Done` / `Exit N` without reporting foreground completions, and handles `%n`, `%%`, `%+`, `%-`, and exact bash error messages.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the Job Control (`fg`, `bg`, `jobs`) task requirements.
+
+### Verification
+- Compiled and ran `test_jobs.cpp` (4 test groups covering exact line formatting, Ctrl-Z MRU promotion, `bg` / `fg` / already-in-background, background `Done`/`Exit N` vs silent foreground completion, ID reuse vs PID growth, and spec error messages) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.

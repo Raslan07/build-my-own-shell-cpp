@@ -222,3 +222,19 @@
   5. Pipeline splitting (`parsePipeline`)
   6. Per-stage redirection parsing (`parseRedirects`) and left-to-right descriptor application (`-`, `pipe`, `file:<name>`, `append:<name>`, copy, `closed`)
   7. Execute shell-mutating builtins (`cd`, `exit`, `unset`, `pwd`, `NAME=value` assignments) in the shell **only** when alone with no redirections; otherwise plan `RUN <i>/<n> ... in=<..> out=<..> err=<..>` in a child.
+
+---
+
+## Stage: Job Control (`fg`, `bg`, `jobs`)
+**Status:** Implemented & Verified
+
+### Requirements
+- Add a standalone `JobTable` in `src/jobs.hpp` without changing `main()` execution yet.
+- Track job `id` (1 + highest active id, reused), `pid` (monotonically increasing, never reused), `command`, `state` (`Foreground`, `Running`, `Stopped`, `Done`), and MRU recency list (`+` current, `-` previous, `' '` others).
+- `cmd &` (`startBackground`): prints `[id] pid` and marks current.
+- Ctrl-Z (`stopForeground`): transitions foreground job to `Stopped`, marks it current (`+`), and prints its formatted job line.
+- `bg [spec]`: resumes stopped job in background, marks current, prints `[id]+ cmd &`; errors if already running in background.
+- `fg [spec]`: moves job to foreground, marks current, prints `cmd`.
+- `jobs`: lists active jobs in `[id]<marker>  <state padded to 23> <cmd>[ &]` format (`Running` has `&`, `Stopped` does not).
+- Report background job completion (`Done` or `Exit N`); never report foreground job completion.
+- Support `%n`, `%%`, `%+`, `%-`, and bare `fg`/`bg` with exact `bash: <cmd>: <spec>: no such job` errors.
