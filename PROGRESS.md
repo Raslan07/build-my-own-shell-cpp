@@ -166,3 +166,18 @@
 
 ### Verification
 - Compiled and ran `test_redirect_applier.cpp` (5 test groups covering `> out 2>&1` vs `2>&1 > out`, worked trace `3>log 1>&3`, `<&- > f` fd-0 reuse, `>>` / `<`, and error handling) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
+
+---
+
+## 2026-12-12 — Stage: Logical Operators and Lists (`&&`, `||`, `;`)
+
+### Changes Made
+- **[src/list_runner.hpp](file:///d:/codecrafters-shell-cpp/src/list_runner.hpp)**:
+  - Added `ListConnector`, `ListItem`, `ParseListResult`, `parseCommandList()`, `runToyListCommand()`, and `runCommandList()`.
+  - Validates the entire token list before execution (rejecting leading/consecutive connectors, trailing `&&`/`||`, and unsupported operators; allowing trailing `;`).
+  - Evaluates left-to-right with equal precedence for `&&` and `||`, preserves `$?` across skipped commands, supports `true`, `false`, `status N`, `echo` (with `$?`), and unknown commands (`127`).
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the Logical Operators and Lists (`&&`, `||`, `;`) task requirements.
+
+### Verification
+- Compiled and ran `test_list_runner.cpp` (5 test groups covering `false && echo a || echo b`, `true || echo a && echo b`, `;` + trailing `;`, `status N` / `$?` / `127`, and syntax/unsupported errors) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.

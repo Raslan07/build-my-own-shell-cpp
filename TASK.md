@@ -165,3 +165,18 @@
   - `n>&m` / `n<&m`: `DUP2 m n` (or `ambiguous redirect` if non-numeric, `Bad file descriptor` if `m` is closed).
   - `n>&-` / `n<&-`: `CLOSE n`.
 - Preserve calls already applied when a later redirection fails.
+
+---
+
+## Stage: Logical Operators and Lists (`&&`, `||`, `;`)
+**Status:** Implemented & Verified
+
+### Requirements
+- Add standalone `parseCommandList()` and `runCommandList()` helpers in `src/list_runner.hpp` without changing `main()` execution yet.
+- Parse typed tokens (`Word`, `And`, `Or`, `Semi`), rejecting leading connectors, consecutive connectors, trailing `&&`/`||`, and unsupported operators (`|`, redirections, etc.) before running anything. Allow trailing `;`.
+- Evaluate left-to-right with equal precedence for `&&` and `||` (`;` ends a list item):
+  - `&&`: run next when `status == 0`
+  - `||`: run next when `status != 0`
+  - `;`: always run next
+- Skipped commands do not execute and leave `$?` unchanged.
+- Support the 5 toy commands (`true`, `false`, `status N`, `echo` with `$?`, and unknown -> `127` command not found), printing `+ <words>` trace lines and final `status <N>`.
