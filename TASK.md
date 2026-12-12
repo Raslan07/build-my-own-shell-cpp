@@ -35,3 +35,16 @@
 - Keep all other tokens (words, redirection operators, IO numbers, `||`) attached to their command.
 - Treat a single command as a valid 1-command pipeline.
 - Reject pipelines with any empty command (`ls |`, `| sort`, `a | | b`) with a syntax error.
+
+---
+
+## Stage: Parsing Redirects
+**Status:** Implemented & Verified
+
+### Requirements
+- Add a standalone `parseRedirects()` helper in `src/redirects.hpp` without changing `main()` execution yet.
+- Split a single simple command's tokens into ordered `args` and ordered `redirects` (`fd`, `op`, `target`).
+- Support optional `IoNumber` before a redirection operator, and use POSIX default descriptors (`0` for `<`, `<<`, `<<-`, `<&`; `1` for `>`, `>>`, `>&`).
+- Allow redirections anywhere in the command (`>out echo hi`, `echo >out hi`, `echo hi >out`) while preserving order.
+- Keep quoted operators (`">"`) and standalone digits (`echo 2 > f`) as arguments when tokenized as `TokenKind::Word`.
+- Report syntax errors for missing targets (`cat >` -> `newline`), consecutive operators (`cat > > x`), or unexpected non-redirect operators (`|`, `;`, `&&`, `||`).

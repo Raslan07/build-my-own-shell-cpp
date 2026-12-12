@@ -9,9 +9,15 @@ enum class TokenKind
   Word,
   Pipe,
   Or,
+  And,
+  Semi,
   RedirectIn,
   RedirectOut,
   RedirectAppend,
+  HereDoc,
+  HereDocStrip,
+  DupOut,
+  DupIn,
   IoNumber
 };
 

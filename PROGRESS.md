@@ -28,3 +28,21 @@
 
 ### Verification
 - Compiled and ran 5 unit test groups against `src/pipeline.hpp` using `g++ -std=c++23 -Wall -Wextra -Werror` (empty input, 1-command pipeline, multi-command with redirections, quoted `|` & `||` preservation, and leading/trailing/consecutive empty-command syntax errors) — all 5 passed.
+
+---
+
+## 2026-12-12 — Stage: Parsing Redirects
+
+### Changes Made
+- **[src/pipeline.hpp](file:///d:/codecrafters-shell-cpp/src/pipeline.hpp#L7-L21)**:
+  - Extended `TokenKind` with `And` (`&&`), `Semi` (`;`), `HereDoc` (`<<`), `HereDocStrip` (`<<-`), `DupOut` (`>&`), and `DupIn` (`<&`).
+- **[src/redirects.hpp](file:///d:/codecrafters-shell-cpp/src/redirects.hpp)**:
+  - Added `Redirection`, `ParseRedirectsResult`, `isRedirectOp()`, `defaultRedirectFd()`, and `parseRedirects()`.
+  - Separates a simple command's tokens into ordered `args` and ordered `redirects` (`fd`, `op`, `target`).
+  - Uses explicit `IoNumber` when present and defaults to fd `0` for input operators (`<`, `<<`, `<<-`, `<&`) and fd `1` for output operators (`>`, `>>`, `>&`).
+  - Reports syntax errors for missing target (`newline`), consecutive operators, or unexpected non-redirect operators (`|`, `||`, `;`, `&&`).
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the Parsing Redirects task requirements.
+
+### Verification
+- Compiled and ran both `test_pipeline.cpp` (5 test groups) and `test_redirects.cpp` (5 test groups) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
