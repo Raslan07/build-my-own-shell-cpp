@@ -1,34 +1,44 @@
-[![progress-banner](https://backend.codecrafters.io/progress/shell/ad14beb0-b535-41fb-bff9-910fe2e98a55)](https://app.codecrafters.io/users/Raslan07?r=2qF)
+# POSIX Shell in C++23
 
-This is a starting point for C++ solutions to the
-["Build Your Own Shell" Challenge](https://app.codecrafters.io/courses/shell/overview).
+A modular POSIX-compliant shell implementation in **C++23**, featuring an interactive REPL alongside standalone, unit-tested components for every stage of shell parsing, expansion, process management, pipelines, redirections, signals, history, and job control.
 
-In this challenge, you'll build your own POSIX compliant shell that's capable of
-interpreting shell commands, running external programs and builtin commands like
-cd, pwd, echo and more. Along the way, you'll learn about shell command parsing,
-REPLs, builtin commands, and more.
+---
 
-**Note**: If you're viewing this repo on GitHub, head over to
-[codecrafters.io](https://codecrafters.io) to try the challenge.
+## Features & Architecture
 
-# Passing the first stage
+| Module | Purpose |
+| :--- | :--- |
+| [src/main.cpp](src/main.cpp) | Interactive REPL with quoting, unquoted backslash escaping, `PATH` executable lookup, `fork`/`execvp`/`waitpid`, and core built-ins (`echo`, `exit`, `type`, `pwd`, `cd`) |
+| [src/pipeline.hpp](src/pipeline.hpp) | Typed token stream (`TokenKind`, `Token`) and `parsePipeline()` splitting on unquoted `\|` while rejecting empty command slots |
+| [src/redirects.hpp](src/redirects.hpp) | `parseRedirects()` separating ordered arguments from ordered redirections (`<`, `>`, `>>`, `<<`, `<<-`, `>&`, `<&`) with POSIX default descriptors |
+| [src/redirect_applier.hpp](src/redirect_applier.hpp) | `applyRedirects()` left-to-right `open`/`dup2`/`close` descriptor table simulation |
+| [src/heredoc.hpp](src/heredoc.hpp) | `collectHereDocs()` gathering `<<` and `<<-` bodies, quoted-delimiter expansion flags, and leading-tab stripping |
+| [src/builtins.hpp](src/builtins.hpp) | `ShellState`, logical `cd -L` path normalization (`PWD`/`OLDPWD`, `~`, `-`), `pwd`, and `exit` status handling |
+| [src/expand.hpp](src/expand.hpp) | `expandLine()` parameter expansion (`$NAME`, `${NAME}`, `${NAME:-word}`, `${NAME:=word}`, `${NAME:+word}`, `${#NAME}`) with quote removal |
+| [src/glob.hpp](src/glob.hpp) | Iterative two-cursor POSIX 2.13 pathname expansion (`*`, `?`, `[...]`, `[!...]`, component & hidden-file rules, byte-order sorting) |
+| [src/cmdsub.hpp](src/cmdsub.hpp) | `substituteCommands()` nested `$(...)` expansion with quoted-parenthesis handling and trailing-newline stripping |
+| [src/list_runner.hpp](src/list_runner.hpp) | `parseCommandList()` and `runCommandList()` for left-to-right `&&`, `\|\|`, and `;` lists with `$?` tracking |
+| [src/process_model.hpp](src/process_model.hpp) | `ProcessTable` modeling `fork`, `exec`, `wait`, `kill`, zombies, signals (`128 + sig`), and `init` orphan reparenting |
+| [src/pipe_planner.hpp](src/pipe_planner.hpp) | `planPipeline()` lowest-free-descriptor `pipe`/`dup2`/`close`/`exec`/`wait` call planner |
+| [src/signals_model.hpp](src/signals_model.hpp) | `SignalTerminalModel` for `fork`/`exec` disposition inheritance and foreground process-group signal delivery |
+| [src/history.hpp](src/history.hpp) | `HistoryList` and `expandHistory()` (`!!`, `!N`, `!-N`, `!$`, `!*`, `!string`, `^old^new`) |
+| [src/jobs.hpp](src/jobs.hpp) | `JobTable` for `fg`, `bg`, `jobs`, Ctrl-Z stopping, MRU `+`/`-` markers, and background completion reporting |
+| [src/shell_capstone.hpp](src/shell_capstone.hpp) | `WholeShell::runLine()` integrating lexing, expansion, field splitting, globbing, pipelines, redirections, and execution planning |
 
-The entry point for your `shell` implementation is in `src/main.cpp`. Study and
-uncomment the relevant code, then run the command below to execute the tests on
-our servers:
+---
+
+## Building
+
+Requires a POSIX environment (Linux / macOS / WSL), **CMake >= 3.13**, a **C++23** compiler, and `readline`.
 
 ```sh
-codecrafters submit
+cmake -B build -S .
+cmake --build ./build
+./build/shell
 ```
 
-Time to move on to the next stage!
+---
 
-# Stage 2 & beyond
-
-Note: This section is for stages 2 and beyond.
-
-1. Ensure you have `cmake` installed locally
-1. Run `./your_program.sh` to run your program, which is implemented in
-   `src/main.cpp`.
-1. Run `codecrafters submit` to submit your solution to CodeCrafters. Test
-   output will be streamed to your terminal.
+## Project Tracking
+- [TASK.md](TASK.md) — Stage specifications and requirements
+- [PROGRESS.md](PROGRESS.md) — Chronological implementation and verification log

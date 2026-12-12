@@ -1,6 +1,6 @@
 # Tasks
 
-## Stage: Backslash Escaping Outside Quotes (`yt5`)
+## Stage: Backslash Escaping Outside Quotes
 **Status:** Implemented (Ready for Verification)
 
 ### Requirements
