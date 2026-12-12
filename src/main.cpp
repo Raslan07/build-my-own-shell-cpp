@@ -67,9 +67,18 @@ int main()
     bool inSingle = false;
     bool inDouble = false;
 
-    for (char c : command)
+    for (size_t i = 0; i < command.size(); ++i)
     {
-      if (c == '\'' && !inDouble)
+      char c = command[i];
+
+      if (c == '\\' && !inSingle && !inDouble)
+      {
+        if (i + 1 < command.size())
+        {
+          current_argument += command[++i];
+        }
+      }
+      else if (c == '\'' && !inDouble)
       {
         inSingle = !inSingle;
       }
