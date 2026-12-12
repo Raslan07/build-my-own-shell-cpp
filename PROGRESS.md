@@ -12,3 +12,19 @@
 ### Verification
 - Not compiled/executed locally in this Windows sandbox (`src/main.cpp` requires POSIX headers `<sys/wait.h>` and `<unistd.h>`, and `wsl.exe` returned `Wsl/E_ACCESSDENIED` in the sandbox).
 - Ready to verify with `./your_program.sh` (in WSL/Linux) or `codecrafters submit`.
+
+---
+
+## 2026-12-12 — Stage: Parsing Pipelines
+
+### Changes Made
+- **[src/pipeline.hpp](file:///d:/codecrafters-shell-cpp/src/pipeline.hpp)**:
+  - Added standalone pipeline parser types (`TokenKind`, `Token`, `ParsePipelineResult`) and `parsePipeline(const std::vector<Token> &tokens)`.
+  - Splits only on `TokenKind::Pipe`, keeping quoted `|` (`TokenKind::Word`), `||` (`TokenKind::Or`), redirection operators, and IO numbers attached to their command.
+  - Returns a syntax error when any command slot is empty (`| sort`, `ls |`, `a | | b`), while treating a single command as a 1-command pipeline.
+  - Left `src/main.cpp` execution untouched for now.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the Parsing Pipelines task requirements.
+
+### Verification
+- Compiled and ran 5 unit test groups against `src/pipeline.hpp` using `g++ -std=c++23 -Wall -Wextra -Werror` (empty input, 1-command pipeline, multi-command with redirections, quoted `|` & `||` preservation, and leading/trailing/consecutive empty-command syntax errors) — all 5 passed.

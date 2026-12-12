@@ -23,3 +23,15 @@
 | `echo \'\"literal quotes\"\'` | `'"literal quotes"'` |
 | `echo ignore\_backslash` | `ignore_backslash` |
 | `cat /tmp/\_ignored_1 /tmp/ignore_\2 /tmp/just_one_\\_3` | `content1 content2 content3` |
+
+---
+
+## Stage: Parsing Pipelines
+**Status:** Implemented & Verified
+
+### Requirements
+- Add a standalone `parsePipeline()` helper in `src/pipeline.hpp` without changing `main()` execution yet.
+- Split a typed token stream into commands on `TokenKind::Pipe` (`|`) only (never on quoted `|` words or `||` `TokenKind::Or`).
+- Keep all other tokens (words, redirection operators, IO numbers, `||`) attached to their command.
+- Treat a single command as a valid 1-command pipeline.
+- Reject pipelines with any empty command (`ls |`, `| sort`, `a | | b`) with a syntax error.
