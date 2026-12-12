@@ -122,3 +122,17 @@
 
 ### Verification
 - Compiled and ran `test_cmdsub.cpp` (5 test groups covering trailing-newline stripping, quoted `)` & nested `$(echo $(upper hi))`, pre-execution variable expansion, `'...'` & `\` protection with quote preservation, and toy commands / unterminated `$(` error) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
+
+---
+
+## 2026-12-12 — Stage: `fork`, `exec`, and `wait`
+
+### Changes Made
+- **[src/process_model.hpp](file:///d:/codecrafters-shell-cpp/src/process_model.hpp)**:
+  - Added `ProcState`, `Process`, `WaitStatus`, `WaitResult`, and `ProcessTable`.
+  - Models `init` (pid `1`) and `sh` (pid `100`), `fork()`, `exec()`, `terminate()` (with orphan reparenting to `init` and immediate zombie reaping by `init`), `wait()` (direct children only, lowest-pid zombie first, `Blocked` / `Echild`), and `kill()` (signals `0`, `1`, `2`, `9`, `15`, `128 + sig` shell status, and `exitCode % 256` wrapping).
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the `fork`, `exec`, and `wait` task requirements.
+
+### Verification
+- Compiled and ran `test_process_model.cpp` (4 test groups covering `fork`/`exec`/`wait`, exit-code wrapping, lowest-pid zombie reaping, signals `0/2/9/10/15`, grandchildren isolation, and `init` orphan reparenting) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.

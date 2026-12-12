@@ -122,3 +122,18 @@
 - Strip **all** trailing `\n` characters from captured output while preserving internal newlines.
 - Do not run substitutions inside `'...'` or after `\` (`\$(...)`), and preserve quotes in the output.
 - Support the 5 toy commands (`echo [-n]`, `printf`, `upper`, `lower`, `len`) for standalone testing, plus custom `CommandRunner` callbacks.
+
+---
+
+## Stage: `fork`, `exec`, and `wait`
+**Status:** Implemented & Verified
+
+### Requirements
+- Add a standalone `ProcessTable` model in `src/process_model.hpp` without changing `main()` execution yet.
+- Initialize `init` (pid `1`) and `sh` (pid `100`, `ppid = 1`), with new pids starting at `101`.
+- Track process states (`Running`, `Zombie`, `Gone`), exit codes wrapped `0..255`, and signals (`128 + sig` for `$?`).
+- `fork(ppid)`: creates child with `Running` state and parent's program name.
+- `exec(pid, program)`: replaces program name while preserving `pid` and `ppid`.
+- `terminate(pid, code, sig)`: reparents all non-`Gone` children to `init` (`1`, immediately reaping any `Zombie` children), and transitions `pid` to `Gone` if `ppid == 1` or `Zombie` otherwise.
+- `wait(ppid)`: inspects only direct non-`Gone` children; returns `Echild` if none, `Blocked` if all `Running`, or reaps the lowest-pid `Zombie` and returns its shell status (`$?`).
+- `kill(pid, sig)`: fails on `Gone`/missing; `0` checks existence; `Zombie` succeeds unchanged; `1, 2, 9, 15` terminate `Running` processes; other signals do nothing.
