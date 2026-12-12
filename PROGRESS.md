@@ -151,3 +151,18 @@
 
 ### Verification
 - Compiled and ran `test_pipe_planner.cpp` (4 test groups covering 1-stage, 2-stage `ls | wc -l`, 3-stage `a | b | c` descriptor reuse, and empty-command syntax errors) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
+
+---
+
+## 2026-12-12 — Stage: Applying Redirections (`open` and `dup2`)
+
+### Changes Made
+- **[src/redirect_applier.hpp](file:///d:/codecrafters-shell-cpp/src/redirect_applier.hpp)**:
+  - Added `ApplyRedirectsResult` and `applyRedirects()`.
+  - Simulates a process descriptor table initialized with `0, 1, 2 -> "terminal"` and allocates new descriptors at the lowest free integer `>= 0`.
+  - Applies redirections strictly left to right (`<`, `>`, `>>`, `n>&m`, `n<&m`, `n>&-`), skipping `DUP2`/`CLOSE` when `open` already returns the target fd, and reporting `No such file or directory`, `Bad file descriptor`, or `ambiguous redirect` while preserving prior calls.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the Applying Redirections (`open` and `dup2`) task requirements.
+
+### Verification
+- Compiled and ran `test_redirect_applier.cpp` (5 test groups covering `> out 2>&1` vs `2>&1 > out`, worked trace `3>log 1>&3`, `<&- > f` fd-0 reuse, `>>` / `<`, and error handling) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.

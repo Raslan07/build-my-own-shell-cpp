@@ -151,3 +151,17 @@
   - Emit `CHILD k <words>`, `DUP2` (input `prevRead -> 0` first, then output `w -> 1`), ascending `CLOSE <fd>` for every open descriptor `>= 3` at fork time, and `EXEC <program>`.
   - Parent closes `prevRead` (if any) then `w` (if any) via `PARENT CLOSE <fd>`, keeping only `r` for the next stage.
 - Finish with `PARENT WAIT <n>`, and reject any empty command as a syntax error.
+
+---
+
+## Stage: Applying Redirections (`open` and `dup2`)
+**Status:** Implemented & Verified
+
+### Requirements
+- Add a standalone `applyRedirects()` helper in `src/redirect_applier.hpp` without changing `main()` execution yet.
+- Maintain a descriptor table starting with `0, 1, 2 -> "terminal"`, allocating new descriptors at the lowest free integer `>= 0`.
+- Apply redirections strictly left to right:
+  - `<`, `>`, `>>`: `OPEN` (checking existence for `<`), then `DUP2` + `CLOSE` only when `tempFd != targetFd`.
+  - `n>&m` / `n<&m`: `DUP2 m n` (or `ambiguous redirect` if non-numeric, `Bad file descriptor` if `m` is closed).
+  - `n>&-` / `n<&-`: `CLOSE n`.
+- Preserve calls already applied when a later redirection fails.
