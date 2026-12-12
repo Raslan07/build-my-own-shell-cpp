@@ -48,3 +48,16 @@
 - Allow redirections anywhere in the command (`>out echo hi`, `echo >out hi`, `echo hi >out`) while preserving order.
 - Keep quoted operators (`">"`) and standalone digits (`echo 2 > f`) as arguments when tokenized as `TokenKind::Word`.
 - Report syntax errors for missing targets (`cat >` -> `newline`), consecutive operators (`cat > > x`), or unexpected non-redirect operators (`|`, `;`, `&&`, `||`).
+
+---
+
+## Stage: Here-Documents
+**Status:** Implemented & Verified
+
+### Requirements
+- Add a standalone `collectHereDocs()` helper in `src/heredoc.hpp` without changing `main()` execution yet.
+- Detect `<<` (`TokenKind::HereDoc`) and `<<-` (`TokenKind::HereDocStrip`) anywhere on the command line (including before pipes and multiple heredocs like `diff <<A <<B`).
+- Record `expand = !delimiter.wasQuoted` (bare delimiter expands; any quoted form `'EOF'`, `"EOF"`, `\EOF`, `E"O"F` is literal) and `stripTabs = (op == <<-)`.
+- Read body lines raw from the input stream without tokenizing them.
+- For `<<-`, strip leading `\t` characters (never spaces) from every body line and before comparing against the delimiter.
+- Match the delimiter only on exact full-line equality; report an error if EOF is reached before the delimiter.

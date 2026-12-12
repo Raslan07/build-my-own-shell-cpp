@@ -25,6 +25,7 @@ struct Token
 {
   TokenKind kind;
   std::string text;
+  bool wasQuoted = false;
 };
 
 struct ParsePipelineResult

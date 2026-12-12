@@ -46,3 +46,19 @@
 
 ### Verification
 - Compiled and ran both `test_pipeline.cpp` (5 test groups) and `test_redirects.cpp` (5 test groups) using `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
+
+---
+
+## 2026-12-12 — Stage: Here-Documents
+
+### Changes Made
+- **[src/pipeline.hpp](file:///d:/codecrafters-shell-cpp/src/pipeline.hpp#L24-L29)**:
+  - Added `bool wasQuoted = false;` to `Token` so quoted delimiters (`'EOF'`, `"EOF"`, `\EOF`, `E"O"F`) can disable body expansion.
+- **[src/heredoc.hpp](file:///d:/codecrafters-shell-cpp/src/heredoc.hpp)**:
+  - Added `HereDocSpec`, `HereDocBody`, `CollectHereDocsResult`, `stripLeadingTabs()`, and `collectHereDocs()`.
+  - Detects `<<` and `<<-` anywhere on a command line (including multiple heredocs and heredocs before pipes), reads raw body lines without tokenizing, strips leading `\t` (never spaces) when `<<-` is used, and reports an error if EOF is reached before the delimiter.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**:
+  - Added the Here-Documents task requirements.
+
+### Verification
+- Compiled and ran `test_pipeline.cpp` (5 groups), `test_redirects.cpp` (5 groups), and `test_heredoc.cpp` (5 groups) with `g++ -std=c++23 -Wall -Wextra -Werror` — all passed.
