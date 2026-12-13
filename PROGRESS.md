@@ -399,3 +399,24 @@
 ## Checkpoint (2026-12-13)
 - **Completed & Committed on `main`**: Features 1 through 8 (`$(...)`, `export`/prefix assignments, POSIX job control & signals, performance optimizations, subshells/groups/`alias`/`source`/`eval`/`exec`, arithmetic/braces/tilde/special params/`test`/`read`/`trap`/`kill`/`wait`, control flow & functions, and `termios`/completion/`HISTFILE`/`PS1`/`-c`/script modes).
 - **Next Up**: Feature 9 — Automated CTest integration test suite (`tests/`), `CMakePresets.json` (Debug+ASan+UBSan / Release), and GitHub Actions Linux CI (`.github/workflows/ci.yml`), followed by `git push origin main`.
+
+---
+
+## 2026-12-13 — Feature 9: Automated CTest Integration Suite, `CMakePresets.json`, and GitHub Actions CI
+
+### Changes Made
+- **[tests/header_tests.cpp](file:///d:/codecrafters-shell-cpp/tests/header_tests.cpp)**: Added comprehensive unit tests for all 19 `src/*.hpp` headers (including `<csignal>`/`<iostream>` macro safety, `HistoryList` file persistence, `collectCompletions()`, and `formatPrompt()`).
+- **[tests/shell_integration.py](file:///d:/codecrafters-shell-cpp/tests/shell_integration.py)**: Added end-to-end Python 3 integration tests over stdin/pipes and Linux `pty.openpty()` covering Features 1–8.
+- **[CMakeLists.txt](file:///d:/codecrafters-shell-cpp/CMakeLists.txt)**: Enabled `enable_testing()` and registered `HeaderUnitTests` and `ShellIntegrationTests` CTest targets.
+- **[CMakePresets.json](file:///d:/codecrafters-shell-cpp/CMakePresets.json)**: Added `linux-debug-asan` (Debug + ASan/UBSan) and `linux-release` configure/build/test presets.
+- **[.github/workflows/ci.yml](file:///d:/codecrafters-shell-cpp/.github/workflows/ci.yml)**: Added Ubuntu CI workflow building and running `ctest` on both `linux-debug-asan` and `linux-release` presets.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**: Added and completed Feature 9 requirements.
+
+### Verification
+- Ran `cmake -B build -S . && cmake --build ./build && ctest --test-dir ./build --output-on-failure` in WSL: `2/2` (`HeaderUnitTests`, `ShellIntegrationTests`) passed (`0.85s`).
+- Ran `cmake --preset linux-debug-asan && cmake --build --preset linux-debug-asan && ctest --preset linux-debug-asan` in WSL: `2/2` (`HeaderUnitTests`, `ShellIntegrationTests`) passed under ASan + UBSan with zero leaks or sanitizer errors (`2.17s`).
+
+---
+
+## Checkpoint (2026-12-13 — Complete)
+- **Completed & Committed on `main`**: All 9 features from `FEATURE.md` (Features 1–9) are implemented, verified under CTest + ASan/UBSan in WSL, and committed locally on `main` (ready for `git push origin main`).

@@ -351,3 +351,15 @@
   - `HISTFILE` / `HISTSIZE` persistence, `~/.myshrc` startup sourcing (when interactive and file exists), and `PS1` prompt formatting (keeping `"$ "` when non-interactive).
   - Non-interactive CLI modes: `shell -c "cmd" [arg0 [args...]]` and `shell script.sh [args...]`.
 - Build and verify with unit tests and WSL end-to-end tests.
+
+---
+
+## Stage: Feature 9 — Automated CTest Integration Suite, `CMakePresets.json`, and GitHub Actions CI
+**Status:** Implemented & Verified
+
+### Requirements
+- Add `tests/header_tests.cpp` covering all standalone `src/*.hpp` modules (`pipeline`, `redirects`, `redirect_applier`, `heredoc`, `builtins`, `expand`, `glob`, `cmdsub`, `list_runner`, `process_model`, `pipe_planner`, `signals_model`, `history`, `jobs`, `shell_capstone`, `arithmetic`, `braces`, `control_flow`, `completion`).
+- Add `tests/shell_integration.py` driving the compiled `shell` binary over stdin/pipes and Linux PTYs across Features 1–8.
+- Wire `enable_testing()` and CTest targets (`HeaderUnitTests`, `ShellIntegrationTests`) into `CMakeLists.txt`.
+- Add `CMakePresets.json` (`linux-debug-asan` with ASan+UBSan and `linux-release`) and `.github/workflows/ci.yml` for automated Ubuntu builds and `ctest` execution.
+- Build and run `ctest --output-on-failure` in WSL, update `PROGRESS.md`, and commit locally on `main`.
