@@ -265,3 +265,18 @@
 - Sync standalone `NAME=value` assignments via `setenv` whenever `NAME` is already exported; `unset` removes from both `vars` and `exportedVars` and calls `unsetenv`.
 - Strip leading pre-expansion `NAME=value` prefix assignments before a command (`FOO=bar cmd args...`), applying them temporarily to the child's environment (`setenv` after `fork` or scoped env for in-shell builtins) without leaking into the parent shell.
 - Build and verify end-to-end in WSL (`export`, `unset`, `env`, `FOO=bar env`, `FOO=bar` isolation).
+
+---
+
+## Stage: Feature 3 — Real POSIX Job Control (`&`, `jobs`, `fg`, `bg`, Process Groups & Signals)
+**Status:** Implemented & Verified
+
+### Requirements
+- Add `TokenKind::Background` (`&`) to `src/pipeline.hpp` and emit it in `rawTokenize()` (`src/shell_capstone.hpp`).
+- Allow `JobTable` (`src/jobs.hpp`) to track real OS `pid`/`pgid` alongside MRU `+`/`-` markers and job IDs.
+- Implement real POSIX job control in `src/main.cpp`:
+  - Ignore interactive job-control signals (`SIGINT`, `SIGQUIT`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) in interactive shells while resetting all signal dispositions to `SIG_DFL` in forked children.
+  - Put each pipeline/command into its own process group (`setpgid`), manage foreground terminal ownership (`tcsetpgrp` when interactive `isatty`), wait with `WUNTRACED` for foreground jobs (handling Ctrl-Z `WIFSTOPPED`), and start `&` jobs in the background (`[id] pid`) without blocking.
+  - Reap background jobs via `waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED)` before each prompt and print `Done` / `Exit N` lines.
+  - Wire `jobs`, `fg [spec]`, and `bg [spec]` built-ins using `SIGCONT` and `tcsetpgrp`.
+- Build and verify end-to-end in WSL (`cmd &`, `jobs`, `fg`, `bg`, `Ctrl-C` / `SIGTSTP` signal handling, and `Done`/`Exit N` reporting).

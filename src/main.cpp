@@ -3,6 +3,7 @@
 #include "glob.hpp"
 #include "heredoc.hpp"
 #include "history.hpp"
+#include "jobs.hpp"
 #include "list_runner.hpp"
 #include "pipeline.hpp"
 #include "redirects.hpp"
@@ -12,6 +13,7 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -33,7 +35,7 @@ namespace
 const std::unordered_set<std::string> &builtinSet()
 {
   static const std::unordered_set<std::string> kBuiltins = {
-      "echo", "exit", "type", "pwd", "cd", "unset", "history", "export"};
+      "echo", "exit", "type", "pwd", "cd", "unset", "history", "export", "jobs", "fg", "bg"};
   return kBuiltins;
 }
 
@@ -361,6 +363,157 @@ std::string expandHereDocBody(
   return out;
 }
 
+struct RuntimeContext
+{
+  ShellState &state;
+  VarTable &vars;
+  std::unordered_set<std::string> &exportedVars;
+  HistoryList &history;
+  JobTable &jobs;
+  bool isInteractive = false;
+  pid_t shellPgid = 0;
+};
+
+std::string formatRawCommand(const std::vector<RawToken> &rawTokens)
+{
+  std::string out;
+  for (size_t i = 0; i < rawTokens.size(); ++i)
+  {
+    if (i > 0)
+    {
+      out += ' ';
+    }
+    out += rawTokens[i].raw;
+  }
+  return out;
+}
+
+void reapBackgroundJobs(JobTable &jobs)
+{
+  while (true)
+  {
+    int status = 0;
+    pid_t pid = waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED);
+    if (pid <= 0)
+    {
+      break;
+    }
+
+    auto jidOpt = jobs.findByPid(static_cast<int>(pid));
+    if (!jidOpt.has_value())
+    {
+      continue;
+    }
+
+    int jid = *jidOpt;
+    auto it = jobs.mutableJobs().find(jid);
+    if (it == jobs.mutableJobs().end())
+    {
+      continue;
+    }
+
+    Job &job = it->second;
+    if (WIFSTOPPED(status))
+    {
+      jobs.markStopped(jid, std::cout);
+    }
+    else if (WIFCONTINUED(status))
+    {
+      jobs.updateJobState(jid, JobState::Running, 0);
+    }
+    else
+    {
+      int code = 0;
+      if (WIFEXITED(status))
+      {
+        code = WEXITSTATUS(status);
+      }
+      else if (WIFSIGNALED(status))
+      {
+        code = 128 + WTERMSIG(status);
+      }
+
+      auto &jpids = job.pids;
+      bool wasLast = (!jpids.empty() && jpids.back() == static_cast<int>(pid));
+      if (wasLast || job.exitCode == 0)
+      {
+        job.exitCode = code;
+      }
+      jpids.erase(std::remove(jpids.begin(), jpids.end(), static_cast<int>(pid)), jpids.end());
+      if (jpids.empty())
+      {
+        jobs.finishJob(jid, job.exitCode);
+      }
+    }
+  }
+}
+
+int waitForegroundJob(int jid, JobTable &jobs, bool isInteractive, pid_t shellPgid)
+{
+  auto it = jobs.mutableJobs().find(jid);
+  if (it == jobs.mutableJobs().end())
+  {
+    return 0;
+  }
+
+  pid_t pgid = static_cast<pid_t>(it->second.pgid);
+  std::vector<int> pids = it->second.pids;
+
+  if (isInteractive && pgid > 0)
+  {
+    tcsetpgrp(STDIN_FILENO, pgid);
+  }
+
+  int lastExit = 0;
+  bool stopped = false;
+  int stopSig = 0;
+
+  for (size_t i = 0; i < pids.size(); ++i)
+  {
+    int status = 0;
+    pid_t w = -1;
+    do
+    {
+      w = waitpid(static_cast<pid_t>(pids[i]), &status, WUNTRACED);
+    } while (w < 0 && errno == EINTR);
+
+    if (w > 0)
+    {
+      if (WIFSTOPPED(status))
+      {
+        stopped = true;
+        stopSig = WSTOPSIG(status);
+        break;
+      }
+      if (i + 1 == pids.size())
+      {
+        if (WIFEXITED(status))
+        {
+          lastExit = WEXITSTATUS(status);
+        }
+        else if (WIFSIGNALED(status))
+        {
+          lastExit = 128 + WTERMSIG(status);
+        }
+      }
+    }
+  }
+
+  if (isInteractive)
+  {
+    tcsetpgrp(STDIN_FILENO, shellPgid);
+  }
+
+  if (stopped)
+  {
+    jobs.markStopped(jid, std::cout);
+    return 128 + stopSig;
+  }
+
+  jobs.finishJob(jid, lastExit);
+  return lastExit;
+}
+
 bool allPreExpansionAssignments(const std::vector<std::string> &args, const std::vector<bool> &assignFlags)
 {
   if (args.empty() || args.size() != assignFlags.size())
@@ -380,14 +533,16 @@ bool allPreExpansionAssignments(const std::vector<std::string> &args, const std:
 bool runShellBuiltin(
     const std::vector<std::string> &args,
     const std::vector<bool> &assignFlags,
-    ShellState &state,
-    VarTable &vars,
-    std::unordered_set<std::string> &exportedVars,
-    HistoryList &history,
+    RuntimeContext &ctx,
     std::ostream &out,
     std::ostream &err,
     bool inParentShell)
 {
+  ShellState &state = ctx.state;
+  VarTable &vars = ctx.vars;
+  std::unordered_set<std::string> &exportedVars = ctx.exportedVars;
+  HistoryList &history = ctx.history;
+
   if (args.empty())
   {
     return false;
@@ -584,6 +739,55 @@ bool runShellBuiltin(
     return true;
   }
 
+  if (cmd == "jobs")
+  {
+    reapBackgroundJobs(ctx.jobs);
+    ctx.jobs.reportDone(out);
+    ctx.jobs.listJobs(out);
+    state.lastStatus = 0;
+    return true;
+  }
+
+  if (cmd == "bg")
+  {
+    std::string_view spec = (args.size() >= 2) ? std::string_view(args[1]) : std::string_view{};
+    if (!ctx.jobs.bg(spec, out, err))
+    {
+      state.lastStatus = 1;
+      return true;
+    }
+    for (const auto &[id, job] : ctx.jobs.jobs())
+    {
+      if (ctx.jobs.markerFor(id) == '+')
+      {
+        kill(-static_cast<pid_t>(job.pgid), SIGCONT);
+        break;
+      }
+    }
+    state.lastStatus = 0;
+    return true;
+  }
+
+  if (cmd == "fg")
+  {
+    std::string_view spec = (args.size() >= 2) ? std::string_view(args[1]) : std::string_view{};
+    if (!ctx.jobs.fg(spec, out, err))
+    {
+      state.lastStatus = 1;
+      return true;
+    }
+    for (const auto &[id, job] : ctx.jobs.jobs())
+    {
+      if (job.state == JobState::Foreground)
+      {
+        kill(-static_cast<pid_t>(job.pgid), SIGCONT);
+        state.lastStatus = waitForegroundJob(id, ctx.jobs, ctx.isInteractive, ctx.shellPgid);
+        break;
+      }
+    }
+    return true;
+  }
+
   if (dispatchBuiltin(args, state, out, err))
   {
     if (cmd == "cd" && state.lastStatus == 0)
@@ -745,18 +949,12 @@ size_t countHereDocsInRaw(const std::vector<RawToken> &rawTokens)
 
 int executeCommandString(
     std::string_view input,
-    ShellState &state,
-    VarTable &vars,
-    std::unordered_set<std::string> &exportedVars,
-    HistoryList &history,
+    RuntimeContext &ctx,
     std::istream *heredocStream);
 
 std::string runPosixCommandSubstitution(
     std::string_view innerCmd,
-    ShellState &state,
-    VarTable &vars,
-    std::unordered_set<std::string> &exportedVars,
-    HistoryList &history,
+    RuntimeContext &ctx,
     int &cmdSubStatus,
     bool &hasCmdSubStatus)
 {
@@ -786,11 +984,17 @@ std::string runPosixCommandSubstitution(
     close(p[0]);
     close(p[1]);
 
-    state.shouldExit = false;
-    int rc = executeCommandString(innerCmd, state, vars, exportedVars, history, nullptr);
+    ShellState subState = ctx.state;
+    subState.shouldExit = false;
+    VarTable subVars = ctx.vars;
+    std::unordered_set<std::string> subExported = ctx.exportedVars;
+    JobTable subJobs;
+    RuntimeContext subCtx{subState, subVars, subExported, ctx.history, subJobs, false, getpid()};
+
+    int rc = executeCommandString(innerCmd, subCtx, nullptr);
     std::cout.flush();
     std::cerr.flush();
-    _exit(state.shouldExit ? state.exitCode : rc);
+    _exit(subState.shouldExit ? subState.exitCode : rc);
   }
 
   close(p[1]);
@@ -839,15 +1043,17 @@ int executePipelineItem(
     const std::vector<RawToken> &rawTokens,
     const std::vector<HereDocBody> &allHereDocs,
     size_t &hereDocCursor,
-    ShellState &state,
-    VarTable &vars,
-    std::unordered_set<std::string> &exportedVars,
-    HistoryList &history)
+    RuntimeContext &ctx,
+    bool isBackground)
 {
+  ShellState &state = ctx.state;
+  VarTable &vars = ctx.vars;
+  std::unordered_set<std::string> &exportedVars = ctx.exportedVars;
+
   int cmdSubStatus = 0;
   bool hasCmdSubStatus = false;
   CommandRunner cmdRunner = [&](std::string_view inner) {
-    return runPosixCommandSubstitution(inner, state, vars, exportedVars, history, cmdSubStatus, hasCmdSubStatus);
+    return runPosixCommandSubstitution(inner, ctx, cmdSubStatus, hasCmdSubStatus);
   };
 
   std::vector<Token> tokens;
@@ -990,15 +1196,15 @@ int executePipelineItem(
     }
   }
 
-  // Builtins and assignments run in-shell ONLY when alone, without redirections, and without prefix assignments.
-  if (n == 1 && stages[0].redirects.empty() && stagePrefixAssigns[0].empty())
+  // Builtins and assignments run in-shell ONLY when alone, without redirections, without prefix assignments, and in foreground.
+  if (n == 1 && stages[0].redirects.empty() && stagePrefixAssigns[0].empty() && !isBackground)
   {
     if (stages[0].args.empty())
     {
       return hasCmdSubStatus ? cmdSubStatus : state.lastStatus;
     }
     bool pureAssign = allPreExpansionAssignments(stages[0].args, stageAssignFlags[0]);
-    if (runShellBuiltin(stages[0].args, stageAssignFlags[0], state, vars, exportedVars, history, std::cout, std::cerr, true))
+    if (runShellBuiltin(stages[0].args, stageAssignFlags[0], ctx, std::cout, std::cerr, true))
     {
       if (pureAssign && hasCmdSubStatus)
       {
@@ -1031,6 +1237,7 @@ int executePipelineItem(
 
   std::vector<pid_t> pids;
   pids.reserve(n);
+  pid_t pgid = 0;
 
   for (size_t i = 0; i < n; ++i)
   {
@@ -1052,6 +1259,20 @@ int executePipelineItem(
 
     if (pid == 0)
     {
+      pid_t cpgid = (pgid == 0) ? getpid() : pgid;
+      setpgid(0, cpgid);
+      if (!isBackground && ctx.isInteractive)
+      {
+        tcsetpgrp(STDIN_FILENO, cpgid);
+      }
+
+      std::signal(SIGINT, SIG_DFL);
+      std::signal(SIGQUIT, SIG_DFL);
+      std::signal(SIGTSTP, SIG_DFL);
+      std::signal(SIGTTIN, SIG_DFL);
+      std::signal(SIGTTOU, SIG_DFL);
+      std::signal(SIGCHLD, SIG_DFL);
+
       if (i > 0)
       {
         if (dup2(pipes[i - 1][0], STDIN_FILENO) < 0)
@@ -1096,7 +1317,7 @@ int executePipelineItem(
         _exit(0);
       }
 
-      if (runShellBuiltin(args, stageAssignFlags[i], state, vars, exportedVars, history, std::cout, std::cerr, false))
+      if (runShellBuiltin(args, stageAssignFlags[i], ctx, std::cout, std::cerr, false))
       {
         std::cout.flush();
         std::cerr.flush();
@@ -1123,6 +1344,11 @@ int executePipelineItem(
       _exit(127);
     }
 
+    if (pgid == 0)
+    {
+      pgid = pid;
+    }
+    setpgid(pid, pgid);
     pids.push_back(pid);
   }
 
@@ -1132,34 +1358,32 @@ int executePipelineItem(
     close(p[1]);
   }
 
-  int lastExit = 0;
-  for (size_t i = 0; i < pids.size(); ++i)
+  std::vector<int> intPids;
+  intPids.reserve(pids.size());
+  for (pid_t p : pids)
   {
-    int status = 0;
-    if (waitpid(pids[i], &status, 0) >= 0 && i + 1 == pids.size())
-    {
-      if (WIFEXITED(status))
-      {
-        lastExit = WEXITSTATUS(status);
-      }
-      else if (WIFSIGNALED(status))
-      {
-        lastExit = 128 + WTERMSIG(status);
-      }
-    }
+    intPids.push_back(static_cast<int>(p));
   }
 
-  return lastExit;
+  std::string cmdStr = formatRawCommand(rawTokens);
+  if (isBackground)
+  {
+    int jid = ctx.jobs.startBackground(cmdStr, std::cout, static_cast<int>(pgid));
+    ctx.jobs.mutableJobs().at(jid).pids = std::move(intPids);
+    return 0;
+  }
+
+  int jid = ctx.jobs.startForeground(cmdStr, static_cast<int>(pgid));
+  ctx.jobs.mutableJobs().at(jid).pids = std::move(intPids);
+  return waitForegroundJob(jid, ctx.jobs, ctx.isInteractive, ctx.shellPgid);
 }
 
 int executeCommandString(
     std::string_view input,
-    ShellState &state,
-    VarTable &vars,
-    std::unordered_set<std::string> &exportedVars,
-    HistoryList &history,
+    RuntimeContext &ctx,
     std::istream *heredocStream)
 {
+  ShellState &state = ctx.state;
   std::string lexErr;
   auto rawTokens = rawTokenize(input, lexErr);
   if (!lexErr.empty())
@@ -1203,55 +1427,94 @@ int executeCommandString(
     return 2;
   }
 
-  // Split rawTokens into command-list items using parseCommandList.
-  std::vector<Token> listTokens;
-  listTokens.reserve(rawTokens.size());
-  for (size_t i = 0; i < rawTokens.size(); ++i)
+  // Split rawTokens on '&' (TokenKind::Background) into segments, then parse each segment with parseCommandList.
+  struct BgSegment
   {
-    TokenKind k = isListConnector(rawTokens[i].kind) ? rawTokens[i].kind : TokenKind::Word;
-    listTokens.push_back({k, std::to_string(i), false});
-  }
+    std::vector<RawToken> tokens;
+    bool isBackground = false;
+  };
+  std::vector<BgSegment> segments;
+  std::vector<RawToken> curSeg;
 
-  auto listRes = parseCommandList(listTokens);
-  if (!listRes.ok)
+  for (const RawToken &rt : rawTokens)
   {
-    std::cerr << listRes.error << '\n';
-    state.lastStatus = 2;
-    return 2;
-  }
-
-  size_t hereDocCursor = 0;
-  ListConnector prev = ListConnector::Semi;
-
-  for (const ListItem &item : listRes.items)
-  {
-    std::vector<RawToken> itemRaw;
-    itemRaw.reserve(item.words.size());
-    for (const std::string &idxStr : item.words)
+    if (rt.kind == TokenKind::Background)
     {
-      size_t idx = std::stoul(idxStr);
-      itemRaw.push_back(rawTokens[idx]);
-    }
-
-    bool shouldRun = (prev == ListConnector::Semi) ||
-                     (prev == ListConnector::And && state.lastStatus == 0) ||
-                     (prev == ListConnector::Or && state.lastStatus != 0);
-
-    if (shouldRun)
-    {
-      state.lastStatus = executePipelineItem(
-          itemRaw, hdRes.heredocs, hereDocCursor, state, vars, exportedVars, history);
-      if (state.shouldExit)
+      if (curSeg.empty())
       {
-        break;
+        std::cerr << "syntax error near unexpected token `&'\n";
+        state.lastStatus = 2;
+        return 2;
       }
+      segments.push_back({std::move(curSeg), true});
+      curSeg.clear();
     }
     else
     {
-      hereDocCursor += countHereDocsInRaw(itemRaw);
+      curSeg.push_back(rt);
+    }
+  }
+  if (!curSeg.empty())
+  {
+    segments.push_back({std::move(curSeg), false});
+  }
+
+  size_t hereDocCursor = 0;
+
+  for (const BgSegment &seg : segments)
+  {
+    std::vector<Token> listTokens;
+    listTokens.reserve(seg.tokens.size());
+    for (size_t i = 0; i < seg.tokens.size(); ++i)
+    {
+      TokenKind k = isListConnector(seg.tokens[i].kind) ? seg.tokens[i].kind : TokenKind::Word;
+      listTokens.push_back({k, std::to_string(i), false});
     }
 
-    prev = item.nextConnector;
+    auto listRes = parseCommandList(listTokens);
+    if (!listRes.ok)
+    {
+      std::cerr << listRes.error << '\n';
+      state.lastStatus = 2;
+      return 2;
+    }
+
+    ListConnector prev = ListConnector::Semi;
+    for (const ListItem &item : listRes.items)
+    {
+      std::vector<RawToken> itemRaw;
+      itemRaw.reserve(item.words.size());
+      for (const std::string &idxStr : item.words)
+      {
+        size_t idx = std::stoul(idxStr);
+        itemRaw.push_back(seg.tokens[idx]);
+      }
+
+      bool shouldRun = (prev == ListConnector::Semi) ||
+                       (prev == ListConnector::And && state.lastStatus == 0) ||
+                       (prev == ListConnector::Or && state.lastStatus != 0);
+
+      if (shouldRun)
+      {
+        state.lastStatus = executePipelineItem(
+            itemRaw, hdRes.heredocs, hereDocCursor, ctx, seg.isBackground);
+        if (state.shouldExit)
+        {
+          break;
+        }
+      }
+      else
+      {
+        hereDocCursor += countHereDocsInRaw(itemRaw);
+      }
+
+      prev = item.nextConnector;
+    }
+
+    if (state.shouldExit)
+    {
+      break;
+    }
   }
 
   return state.shouldExit ? state.exitCode : state.lastStatus;
@@ -1263,6 +1526,19 @@ int main()
 {
   std::cout << std::unitbuf;
   std::cerr << std::unitbuf;
+
+  bool isInteractive = (isatty(STDIN_FILENO) == 1);
+  pid_t shellPgid = getpid();
+  if (isInteractive)
+  {
+    setpgid(0, shellPgid);
+    tcsetpgrp(STDIN_FILENO, shellPgid);
+    std::signal(SIGINT, SIG_IGN);
+    std::signal(SIGQUIT, SIG_IGN);
+    std::signal(SIGTSTP, SIG_IGN);
+    std::signal(SIGTTIN, SIG_IGN);
+    std::signal(SIGTTOU, SIG_IGN);
+  }
 
   ShellState state;
   std::error_code cwdEc;
@@ -1298,9 +1574,13 @@ int main()
   exportedVars.insert("PWD");
 
   HistoryList history;
+  JobTable jobs;
+  RuntimeContext ctx{state, vars, exportedVars, history, jobs, isInteractive, shellPgid};
 
   while (!state.shouldExit)
   {
+    reapBackgroundJobs(jobs);
+    jobs.reportDone(std::cout);
     std::cout << "$ ";
 
     std::string line;
@@ -1322,7 +1602,7 @@ int main()
     }
     history.record(histRes.expanded);
 
-    executeCommandString(histRes.expanded, state, vars, exportedVars, history, &std::cin);
+    executeCommandString(histRes.expanded, ctx, &std::cin);
   }
 
   return state.shouldExit ? state.exitCode : state.lastStatus;

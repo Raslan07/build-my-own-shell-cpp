@@ -152,9 +152,9 @@ inline std::vector<RawToken> rawTokenize(std::string_view line, std::string &err
       char op = line[i++];
       if (op == '|') tokens.push_back({TokenKind::Pipe, "|"});
       else if (op == ';') tokens.push_back({TokenKind::Semi, ";"});
+      else if (op == '&') tokens.push_back({TokenKind::Background, "&"});
       else if (op == '<') tokens.push_back({TokenKind::RedirectIn, "<"});
       else if (op == '>') tokens.push_back({TokenKind::RedirectOut, ">"});
-      else { err = std::string("unsupported operator `") + op + "'"; return {}; }
       continue;
     }
 
@@ -577,7 +577,7 @@ public:
     std::vector<RawToken> currentSeg;
     for (const RawToken &rt : rawTokens)
     {
-      if (rt.kind == TokenKind::And || rt.kind == TokenKind::Or || rt.kind == TokenKind::Semi)
+      if (rt.kind == TokenKind::And || rt.kind == TokenKind::Or || rt.kind == TokenKind::Semi || rt.kind == TokenKind::Background)
       {
         if (currentSeg.empty())
         {
@@ -595,7 +595,9 @@ public:
     {
       segments.push_back({std::move(currentSeg), TokenKind::Semi, false});
     }
-    else if (!segments.empty() && segments.back().hasNext && segments.back().nextConnector != TokenKind::Semi)
+    else if (!segments.empty() && segments.back().hasNext &&
+             segments.back().nextConnector != TokenKind::Semi &&
+             segments.back().nextConnector != TokenKind::Background)
     {
       return {false, {}, "syntax error near unexpected token `newline'"};
     }
@@ -607,6 +609,7 @@ public:
     {
       bool shouldRun = (segIdx == 0) ||
                        (prevConnector == TokenKind::Semi) ||
+                       (prevConnector == TokenKind::Background) ||
                        (prevConnector == TokenKind::And && state_.lastStatus == 0) ||
                        (prevConnector == TokenKind::Or && state_.lastStatus != 0);
       prevConnector = segments[segIdx].nextConnector;

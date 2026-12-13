@@ -289,3 +289,21 @@
 ### Verification
 - Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
 - Ran end-to-end `./build/shell` tests in WSL for unexported vs `export` variables, updating exported vars, `export -n`, `PREF=scoped /usr/bin/env` isolation, invalid `export 1BAD=x` status `1`, `unset`, plus all Part 1 command-substitution regressions — all passed.
+
+---
+
+## 2026-12-13 — Feature 3: Real POSIX Job Control (`&`, `jobs`, `fg`, `bg`, Process Groups & Signals)
+
+### Changes Made
+- **[src/pipeline.hpp](file:///d:/codecrafters-shell-cpp/src/pipeline.hpp)**: Added `TokenKind::Background` (`&`).
+- **[src/shell_capstone.hpp](file:///d:/codecrafters-shell-cpp/src/shell_capstone.hpp)**: Updated `rawTokenize()` to emit `TokenKind::Background` for `&`, and updated `WholeShell::runLine()` to split cleanly on `&`.
+- **[src/jobs.hpp](file:///d:/codecrafters-shell-cpp/src/jobs.hpp)**: Extended `Job` with `pgid` and `pids`, added optional `realPid` to `startBackground()`/`startForeground()`, and added `markStopped()`, `findByPid()`, `updateJobState()`, and `mutableJobs()`.
+- **[src/main.cpp](file:///d:/codecrafters-shell-cpp/src/main.cpp)**:
+  - Added `RuntimeContext`, interactive TTY detection (`isatty`), shell process-group setup (`setpgid`, `tcsetpgrp`), and `SIG_IGN` on interactive job-control signals (`SIGINT`, `SIGQUIT`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) with `SIG_DFL` restoration in children.
+  - Wired `&` background execution (`[id] pgid`), `waitForegroundJob()` (`WUNTRACED` + `tcsetpgrp` restore), `reapBackgroundJobs()` (`WNOHANG | WUNTRACED | WCONTINUED` + `Done`/`Exit N` reporting before prompts), and `jobs`, `fg`, `bg` built-ins (`kill(-pgid, SIGCONT)`).
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**: Added and completed Feature 3 requirements.
+
+### Verification
+- Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
+- Ran end-to-end `./build/shell` tests in WSL for `sleep 0.2 &`, `jobs` (`Running` -> `Done`), `fg %1`, `false &` (`Exit 1`), and `fg %99` error handling — all matched expected output.
+- All 15 header test suites compiled and passed with `g++ -std=c++23 -Wall -Wextra -Werror`.

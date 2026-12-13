@@ -11,6 +11,7 @@ enum class TokenKind
   Or,
   And,
   Semi,
+  Background,
   RedirectIn,
   RedirectOut,
   RedirectAppend,

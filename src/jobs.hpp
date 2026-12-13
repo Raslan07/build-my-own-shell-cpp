@@ -26,6 +26,8 @@ struct Job
   std::string command;
   JobState state = JobState::Running;
   int exitCode = 0;
+  int pgid = 0;
+  std::vector<int> pids;
 };
 
 inline std::string formatJobLine(int id, char marker, std::string_view stateText, std::string_view cmd, bool trailingAmp)
@@ -44,24 +46,64 @@ inline std::string formatJobLine(int id, char marker, std::string_view stateText
 class JobTable
 {
 public:
-  int startBackground(std::string_view command, std::ostream &out)
+  int startBackground(std::string_view command, std::ostream &out, int realPid = -1)
   {
     int id = allocJobId();
-    int pid = nextPid_++;
-    jobs_.emplace(id, Job{id, pid, std::string(command), JobState::Running, 0});
+    int pid = (realPid > 0) ? realPid : nextPid_++;
+    jobs_.emplace(id, Job{id, pid, std::string(command), JobState::Running, 0, pid, {}});
     touch(id);
     out << '[' << id << "] " << pid << '\n';
     return id;
   }
 
-  int startForeground(std::string_view command)
+  int startForeground(std::string_view command, int realPid = -1)
   {
     int id = allocJobId();
-    int pid = nextPid_++;
-    jobs_.emplace(id, Job{id, pid, std::string(command), JobState::Foreground, 0});
+    int pid = (realPid > 0) ? realPid : nextPid_++;
+    jobs_.emplace(id, Job{id, pid, std::string(command), JobState::Foreground, 0, pid, {}});
     touch(id);
     return id;
   }
+
+  bool markStopped(int id, std::ostream &out)
+  {
+    auto it = jobs_.find(id);
+    if (it == jobs_.end())
+    {
+      return false;
+    }
+    it->second.state = JobState::Stopped;
+    touch(id);
+    out << formatJobLine(id, markerFor(id), "Stopped", it->second.command, false) << '\n';
+    return true;
+  }
+
+  std::optional<int> findByPid(int pid) const
+  {
+    for (const auto &[id, job] : jobs_)
+    {
+      if (job.pid == pid || std::find(job.pids.begin(), job.pids.end(), pid) != job.pids.end())
+      {
+        return id;
+      }
+    }
+    return std::nullopt;
+  }
+
+  bool updateJobState(int id, JobState st, int code = 0)
+  {
+    auto it = jobs_.find(id);
+    if (it == jobs_.end())
+    {
+      return false;
+    }
+    it->second.state = st;
+    it->second.exitCode = code;
+    return true;
+  }
+
+  std::map<int, Job> &mutableJobs() { return jobs_; }
+  const std::map<int, Job> &jobs() const { return jobs_; }
 
   std::optional<int> stopForeground(std::ostream &out)
   {
