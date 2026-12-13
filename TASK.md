@@ -335,3 +335,19 @@
     - Function definitions (`fname() body` and `function fname body`)
 - Wire control-flow execution, multiline accumulation, functions, `local VAR[=val]`, `return [n]`, `break [n]`, and `continue [n]` into `src/main.cpp`.
 - Build and verify end-to-end in WSL.
+
+---
+
+## Stage: Feature 8 — Interactive Terminal UX, Tab Completion, Persistence, and CLI Modes
+**Status:** Implemented & Verified
+
+### Requirements
+- Add standalone `src/completion.hpp` (no POSIX headers, compiles cleanly with `-std=c++23 -Wall -Wextra -Werror`) providing:
+  - `longestCommonPrefix()` and `collectCompletions()` for `$VAR` / `${VAR}`, command-position names (built-ins, aliases, functions, `PATH` executables, `/`/`./` paths), and filename/directory paths.
+  - `formatPrompt(ps1, PromptVars)` supporting `\u`, `\h`, `\w` (`~` shorthand), `\W`, `\$`, `\?`, `\\`, and `\[`/`\]`.
+- Extend `HistoryList` in `src/history.hpp` with `loadFromFile(path)` and `saveToFile(path, maxEntries)` (plus optional consecutive-duplicate suppression / `HISTSIZE` trimming).
+- Wire into `src/main.cpp`:
+  - Raw `termios` line editor (`readInteractiveLine`) when `isInteractive` is true: Left/Right/Home/End/Ctrl-A/Ctrl-E, Backspace/Delete, Ctrl-K/U/W/L/D/C, Up/Down history, Ctrl-R reverse search, and Tab completion (single match + LCP + double-Tab column listing).
+  - `HISTFILE` / `HISTSIZE` persistence, `~/.myshrc` startup sourcing (when interactive and file exists), and `PS1` prompt formatting (keeping `"$ "` when non-interactive).
+  - Non-interactive CLI modes: `shell -c "cmd" [arg0 [args...]]` and `shell script.sh [args...]`.
+- Build and verify with unit tests and WSL end-to-end tests.

@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <charconv>
+#include <fstream>
 #include <iomanip>
 #include <ostream>
 #include <string>
@@ -51,6 +52,48 @@ public:
     for (size_t i = 0; i < entries_.size(); ++i)
     {
       out << std::setw(5) << (i + 1) << "  " << entries_[i] << '\n';
+    }
+  }
+
+  bool loadFromFile(const std::string &path)
+  {
+    std::ifstream in(path);
+    if (!in.is_open())
+    {
+      return false;
+    }
+    std::string line;
+    while (std::getline(in, line))
+    {
+      if (!line.empty() && line.back() == '\r')
+      {
+        line.pop_back();
+      }
+      record(line);
+    }
+    return true;
+  }
+
+  bool saveToFile(const std::string &path, size_t maxEntries = 1000) const
+  {
+    std::ofstream out(path, std::ios::trunc);
+    if (!out.is_open())
+    {
+      return false;
+    }
+    size_t start = (entries_.size() > maxEntries) ? (entries_.size() - maxEntries) : 0;
+    for (size_t i = start; i < entries_.size(); ++i)
+    {
+      out << entries_[i] << '\n';
+    }
+    return out.good();
+  }
+
+  void trim(size_t maxEntries)
+  {
+    if (entries_.size() > maxEntries)
+    {
+      entries_.erase(entries_.begin(), entries_.begin() + static_cast<std::ptrdiff_t>(entries_.size() - maxEntries));
     }
   }
 

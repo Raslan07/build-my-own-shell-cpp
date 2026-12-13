@@ -1,6 +1,7 @@
 #include "arithmetic.hpp"
 #include "braces.hpp"
 #include "builtins.hpp"
+#include "completion.hpp"
 #include "control_flow.hpp"
 #include "expand.hpp"
 #include "glob.hpp"
@@ -23,10 +24,13 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <pwd.h>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
@@ -3735,19 +3739,586 @@ int executeCommandString(
 
 } // namespace
 
+struct RawTerminalGuard
+{
+  struct termios orig{};
+  bool active = false;
+
+  RawTerminalGuard()
+  {
+    if (tcgetattr(STDIN_FILENO, &orig) == 0)
+    {
+      struct termios raw = orig;
+      raw.c_iflag &= ~static_cast<tcflag_t>(IXON | ICRNL);
+      raw.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO | IEXTEN | ISIG);
+      raw.c_cc[VMIN] = 1;
+      raw.c_cc[VTIME] = 0;
+      if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0)
+      {
+        active = true;
+      }
+    }
+  }
+
+  ~RawTerminalGuard()
+  {
+    if (active)
+    {
+      tcsetattr(STDIN_FILENO, TCSANOW, &orig);
+    }
+  }
+};
+
+static CompletionSources buildCompletionSources(const RuntimeContext &ctx)
+{
+  CompletionSources src;
+  for (const std::string &b : builtinSet())
+  {
+    src.builtins.push_back(b);
+  }
+  for (const auto &[k, _] : ctx.aliases)
+  {
+    src.aliases.push_back(k);
+  }
+  for (const auto &[k, _] : ctx.functions)
+  {
+    src.functions.push_back(k);
+  }
+  for (const auto &[k, _] : ctx.vars)
+  {
+    src.varNames.push_back(k);
+  }
+
+  src.listPathEntries = [](std::string_view token, bool onlyExecutable) -> std::vector<std::string> {
+    std::vector<std::string> out;
+    size_t slash = token.rfind('/');
+    std::string dirPart;
+    std::string_view namePrefix = token;
+    if (slash != std::string_view::npos)
+    {
+      dirPart = std::string(token.substr(0, slash + 1));
+      namePrefix = token.substr(slash + 1);
+    }
+
+    std::error_code ec;
+    std::filesystem::path dirPath = dirPart.empty() ? std::filesystem::path(".") : std::filesystem::path(dirPart);
+    if (!std::filesystem::is_directory(dirPath, ec))
+    {
+      return out;
+    }
+
+    for (const auto &entry : std::filesystem::directory_iterator(dirPath, ec))
+    {
+      std::string fname = entry.path().filename().string();
+      if (!fname.empty() && fname[0] == '.' && !namePrefix.starts_with('.'))
+      {
+        continue;
+      }
+      if (!fname.starts_with(namePrefix))
+      {
+        continue;
+      }
+      bool isDir = entry.is_directory(ec);
+      if (onlyExecutable && !isDir && access(entry.path().c_str(), X_OK) != 0)
+      {
+        continue;
+      }
+      out.push_back(dirPart + fname + (isDir ? "/" : ""));
+    }
+    return out;
+  };
+
+  src.listPathExecutables = [&ctx](std::string_view prefix) -> std::vector<std::string> {
+    std::vector<std::string> out;
+    auto it = ctx.vars.find("PATH");
+    if (it == ctx.vars.end() || it->second.empty())
+    {
+      return out;
+    }
+    std::string_view pathEnv(it->second);
+    std::error_code ec;
+    size_t start = 0;
+    while (start <= pathEnv.size())
+    {
+      size_t colon = pathEnv.find(':', start);
+      std::string_view seg = (colon == std::string_view::npos)
+                                 ? pathEnv.substr(start)
+                                 : pathEnv.substr(start, colon - start);
+      std::filesystem::path dir = seg.empty() ? std::filesystem::path(".") : std::filesystem::path(seg);
+      if (std::filesystem::is_directory(dir, ec))
+      {
+        for (const auto &entry : std::filesystem::directory_iterator(dir, ec))
+        {
+          std::string fname = entry.path().filename().string();
+          if (fname.starts_with(prefix) &&
+              !entry.is_directory(ec) &&
+              access(entry.path().c_str(), X_OK) == 0)
+          {
+            out.push_back(std::move(fname));
+          }
+        }
+      }
+      if (colon == std::string_view::npos)
+      {
+        break;
+      }
+      start = colon + 1;
+    }
+    return out;
+  };
+
+  return src;
+}
+
+static PromptVars buildPromptVars(const RuntimeContext &ctx)
+{
+  PromptVars pv;
+  if (auto it = ctx.vars.find("USER"); it != ctx.vars.end() && !it->second.empty())
+  {
+    pv.user = it->second;
+  }
+  else if (struct passwd *pw = getpwuid(getuid()); pw != nullptr && pw->pw_name != nullptr)
+  {
+    pv.user = pw->pw_name;
+  }
+  char hostBuf[256] = {};
+  if (gethostname(hostBuf, sizeof(hostBuf) - 1) == 0)
+  {
+    std::string h(hostBuf);
+    size_t dot = h.find('.');
+    pv.host = (dot != std::string::npos) ? h.substr(0, dot) : h;
+  }
+  pv.pwd = ctx.state.pwd;
+  pv.home = ctx.state.home;
+  pv.lastStatus = ctx.state.lastStatus;
+  pv.isRoot = (geteuid() == 0);
+  return pv;
+}
+
+static void writeAllStdout(std::string_view s)
+{
+  size_t off = 0;
+  while (off < s.size())
+  {
+    ssize_t n = ::write(STDOUT_FILENO, s.data() + off, s.size() - off);
+    if (n > 0)
+    {
+      off += static_cast<size_t>(n);
+    }
+    else if (n < 0 && errno == EINTR)
+    {
+      continue;
+    }
+    else
+    {
+      break;
+    }
+  }
+}
+
+static bool readInteractiveLine(
+    const std::string &prompt,
+    const RuntimeContext &ctx,
+    std::string &outLine)
+{
+  RawTerminalGuard guard;
+  if (!guard.active)
+  {
+    writeAllStdout(prompt);
+    return static_cast<bool>(std::getline(std::cin, outLine));
+  }
+
+  std::string buf;
+  size_t cursor = 0;
+  const auto &entries = ctx.history.entries();
+  size_t histIdx = entries.size();
+  std::string savedCurrent;
+  int tabCount = 0;
+
+  auto readByte = [](char &ch) -> bool {
+    while (true)
+    {
+      ssize_t n = ::read(STDIN_FILENO, &ch, 1);
+      if (n > 0)
+        return true;
+      if (n == 0)
+        return false;
+      if (errno != EINTR)
+        return false;
+    }
+  };
+
+  auto redraw = [&](std::string_view p, std::string_view line, size_t cur) {
+    std::string seq = "\r";
+    seq += p;
+    seq += line;
+    seq += "\x1b[K";
+    if (cur < line.size())
+    {
+      seq += "\x1b[" + std::to_string(line.size() - cur) + "D";
+    }
+    writeAllStdout(seq);
+  };
+
+  redraw(prompt, buf, cursor);
+
+  char ch = 0;
+  while (readByte(ch))
+  {
+    unsigned char uc = static_cast<unsigned char>(ch);
+
+    if (uc == '\r' || uc == '\n')
+    {
+      writeAllStdout("\r\n");
+      outLine = std::move(buf);
+      return true;
+    }
+
+    if (uc == 0x03) // Ctrl-C
+    {
+      writeAllStdout("^C\r\n");
+      outLine.clear();
+      return true;
+    }
+
+    if (uc == 0x04) // Ctrl-D
+    {
+      if (buf.empty())
+      {
+        writeAllStdout("\r\n");
+        return false;
+      }
+      if (cursor < buf.size())
+      {
+        buf.erase(cursor, 1);
+        tabCount = 0;
+        redraw(prompt, buf, cursor);
+      }
+      continue;
+    }
+
+    if (uc == 0x7f || uc == 0x08) // Backspace
+    {
+      if (cursor > 0)
+      {
+        buf.erase(cursor - 1, 1);
+        --cursor;
+        tabCount = 0;
+        redraw(prompt, buf, cursor);
+      }
+      continue;
+    }
+
+    if (uc == 0x01) // Ctrl-A
+    {
+      cursor = 0;
+      tabCount = 0;
+      redraw(prompt, buf, cursor);
+      continue;
+    }
+
+    if (uc == 0x05) // Ctrl-E
+    {
+      cursor = buf.size();
+      tabCount = 0;
+      redraw(prompt, buf, cursor);
+      continue;
+    }
+
+    if (uc == 0x0b) // Ctrl-K
+    {
+      buf.erase(cursor);
+      tabCount = 0;
+      redraw(prompt, buf, cursor);
+      continue;
+    }
+
+    if (uc == 0x15) // Ctrl-U
+    {
+      buf.erase(0, cursor);
+      cursor = 0;
+      tabCount = 0;
+      redraw(prompt, buf, cursor);
+      continue;
+    }
+
+    if (uc == 0x17) // Ctrl-W
+    {
+      size_t end = cursor;
+      while (cursor > 0 && (buf[cursor - 1] == ' ' || buf[cursor - 1] == '\t'))
+        --cursor;
+      while (cursor > 0 && buf[cursor - 1] != ' ' && buf[cursor - 1] != '\t')
+        --cursor;
+      buf.erase(cursor, end - cursor);
+      tabCount = 0;
+      redraw(prompt, buf, cursor);
+      continue;
+    }
+
+    if (uc == 0x0c) // Ctrl-L
+    {
+      writeAllStdout("\x1b[2J\x1b[H");
+      tabCount = 0;
+      redraw(prompt, buf, cursor);
+      continue;
+    }
+
+    if (uc == 0x12) // Ctrl-R incremental reverse history search
+    {
+      std::string query;
+      std::string matched;
+      auto findMatch = [&]() {
+        matched.clear();
+        for (auto it = entries.rbegin(); it != entries.rend(); ++it)
+        {
+          if (query.empty() || it->find(query) != std::string::npos)
+          {
+            matched = *it;
+            break;
+          }
+        }
+      };
+      findMatch();
+      auto drawSearch = [&]() {
+        std::string sp = "(reverse-i-search)`" + query + "': ";
+        redraw(sp, matched, sp.size() + matched.size());
+      };
+      drawSearch();
+
+      char sch = 0;
+      bool accepted = false;
+      while (readByte(sch))
+      {
+        unsigned char suc = static_cast<unsigned char>(sch);
+        if (suc == '\r' || suc == '\n')
+        {
+          if (!matched.empty())
+          {
+            buf = matched;
+            cursor = buf.size();
+          }
+          writeAllStdout("\r\n");
+          outLine = std::move(buf);
+          accepted = true;
+          break;
+        }
+        if (suc == 0x07 || suc == 0x1b) // Ctrl-G / Esc
+        {
+          redraw(prompt, buf, cursor);
+          break;
+        }
+        if (suc == 0x7f || suc == 0x08)
+        {
+          if (!query.empty())
+            query.pop_back();
+          findMatch();
+          drawSearch();
+        }
+        else if (suc >= 0x20 && suc <= 0x7e)
+        {
+          query += sch;
+          findMatch();
+          drawSearch();
+        }
+      }
+      if (accepted)
+        return true;
+      continue;
+    }
+
+    if (uc == 0x09) // Tab completion
+    {
+      CompletionSources sources = buildCompletionSources(ctx);
+      CompletionResult res = collectCompletions(buf, cursor, sources);
+      if (res.candidates.empty())
+      {
+        continue;
+      }
+      size_t tokLen = cursor - res.tokenStart;
+      if (res.candidates.size() == 1)
+      {
+        std::string rep = res.candidates[0];
+        if (!rep.ends_with('/'))
+        {
+          rep += ' ';
+        }
+        buf.replace(res.tokenStart, tokLen, rep);
+        cursor = res.tokenStart + rep.size();
+        tabCount = 0;
+        redraw(prompt, buf, cursor);
+      }
+      else if (res.lcp.size() > tokLen)
+      {
+        buf.replace(res.tokenStart, tokLen, res.lcp);
+        cursor = res.tokenStart + res.lcp.size();
+        tabCount = 0;
+        redraw(prompt, buf, cursor);
+      }
+      else if (++tabCount >= 2)
+      {
+        struct winsize ws{};
+        size_t termCols = 80;
+        if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
+        {
+          termCols = ws.ws_col;
+        }
+        size_t maxLen = 1;
+        for (const std::string &c : res.candidates)
+        {
+          maxLen = std::max(maxLen, c.size());
+        }
+        size_t colWidth = maxLen + 2;
+        size_t numCols = std::max<size_t>(1, termCols / colWidth);
+        std::string listing = "\r\n";
+        for (size_t i = 0; i < res.candidates.size(); ++i)
+        {
+          listing += res.candidates[i];
+          if ((i + 1) % numCols == 0 || i + 1 == res.candidates.size())
+          {
+            listing += "\r\n";
+          }
+          else
+          {
+            listing.append(colWidth - res.candidates[i].size(), ' ');
+          }
+        }
+        writeAllStdout(listing);
+        redraw(prompt, buf, cursor);
+      }
+      continue;
+    }
+
+    if (uc == 0x1b) // Escape sequence
+    {
+      char seq1 = 0;
+      if (!readByte(seq1) || seq1 != '[')
+        continue;
+      char seq2 = 0;
+      if (!readByte(seq2))
+        continue;
+
+      if (seq2 == 'A') // Up
+      {
+        if (histIdx > 0)
+        {
+          if (histIdx == entries.size())
+            savedCurrent = buf;
+          --histIdx;
+          buf = entries[histIdx];
+          cursor = buf.size();
+          redraw(prompt, buf, cursor);
+        }
+      }
+      else if (seq2 == 'B') // Down
+      {
+        if (histIdx < entries.size())
+        {
+          ++histIdx;
+          buf = (histIdx == entries.size()) ? savedCurrent : entries[histIdx];
+          cursor = buf.size();
+          redraw(prompt, buf, cursor);
+        }
+      }
+      else if (seq2 == 'C') // Right
+      {
+        if (cursor < buf.size())
+        {
+          ++cursor;
+          redraw(prompt, buf, cursor);
+        }
+      }
+      else if (seq2 == 'D') // Left
+      {
+        if (cursor > 0)
+        {
+          --cursor;
+          redraw(prompt, buf, cursor);
+        }
+      }
+      else if (seq2 == 'H') // Home
+      {
+        cursor = 0;
+        redraw(prompt, buf, cursor);
+      }
+      else if (seq2 == 'F') // End
+      {
+        cursor = buf.size();
+        redraw(prompt, buf, cursor);
+      }
+      else if (seq2 >= '0' && seq2 <= '9')
+      {
+        char seq3 = 0;
+        if (readByte(seq3) && seq3 == '~')
+        {
+          if (seq2 == '1')
+            cursor = 0;
+          else if (seq2 == '4')
+            cursor = buf.size();
+          else if (seq2 == '3' && cursor < buf.size())
+            buf.erase(cursor, 1);
+          redraw(prompt, buf, cursor);
+        }
+      }
+      tabCount = 0;
+      continue;
+    }
+
+    if (uc >= 0x20 && uc <= 0x7e)
+    {
+      buf.insert(cursor, 1, ch);
+      ++cursor;
+      tabCount = 0;
+      redraw(prompt, buf, cursor);
+    }
+  }
+
+  return false;
+}
+
 int main(int argc, char **argv)
 {
   std::string shellName = (argc > 0 && argv != nullptr && argv[0] != nullptr) ? argv[0] : "shell";
   std::vector<std::string> positionalArgs;
-  for (int i = 1; i < argc; ++i)
+  bool dashCMode = false;
+  std::string dashCCmd;
+  std::string scriptFile;
+
+  if (argc > 1 && argv[1] != nullptr && std::string_view(argv[1]) == "-c")
   {
-    if (argv[i] != nullptr)
+    if (argc < 3 || argv[2] == nullptr)
     {
-      positionalArgs.emplace_back(argv[i]);
+      std::cerr << shellName << ": -c: option requires an argument\n";
+      return 2;
+    }
+    dashCMode = true;
+    dashCCmd = argv[2];
+    if (argc > 3 && argv[3] != nullptr)
+    {
+      shellName = argv[3];
+    }
+    for (int i = 4; i < argc; ++i)
+    {
+      if (argv[i] != nullptr)
+      {
+        positionalArgs.emplace_back(argv[i]);
+      }
     }
   }
+  else if (argc > 1 && argv[1] != nullptr)
+  {
+    scriptFile = argv[1];
+    shellName = argv[1];
+    for (int i = 2; i < argc; ++i)
+    {
+      if (argv[i] != nullptr)
+      {
+        positionalArgs.emplace_back(argv[i]);
+      }
+    }
+  }
+
   pid_t shellPid = getpid();
-  bool isInteractive = (isatty(STDIN_FILENO) == 1);
+  bool isInteractive = (!dashCMode && scriptFile.empty() && isatty(STDIN_FILENO) == 1);
   pid_t shellPgid = getpid();
   if (isInteractive)
   {
@@ -3804,68 +4375,166 @@ int main(int argc, char **argv)
       state, vars, exportedVars, history, jobs, isInteractive, shellPgid, {}, std::move(initialPath), {},
       std::move(shellName), std::move(positionalArgs), shellPid, {}, false, {}, {}, 0, 0, 0, 0, false, 0};
 
-  while (!state.shouldExit)
+  if (dashCMode)
   {
-    reapBackgroundJobs(jobs);
-    jobs.reportDone(std::cout);
-    std::cout << "$ ";
-    std::cout.flush();
-    std::cerr.flush();
-
-    std::string lineBuffer;
-    bool eofIncomplete = false;
-    while (true)
+    executeCommandString(dashCCmd, ctx, nullptr);
+  }
+  else if (!scriptFile.empty())
+  {
+    std::ifstream ifs(scriptFile);
+    if (!ifs)
     {
-      std::string nextLine;
-      if (!std::getline(std::cin, nextLine))
+      std::cerr << ctx.shellName << ": " << scriptFile << ": " << std::strerror(errno) << '\n';
+      return 127;
+    }
+    std::string scriptContent;
+    std::string scriptLine;
+    while (!state.shouldExit && std::getline(ifs, scriptLine))
+    {
+      if (!scriptContent.empty())
       {
-        if (!lineBuffer.empty())
+        scriptContent += '\n';
+      }
+      scriptContent += scriptLine;
+      if (isCompoundBlockComplete(scriptContent))
+      {
+        executeCommandString(scriptContent, ctx, &ifs);
+        scriptContent.clear();
+      }
+    }
+    if (!scriptContent.empty() && !state.shouldExit)
+    {
+      std::cerr << ctx.shellName << ": syntax error: unexpected end of file\n";
+      state.lastStatus = 2;
+    }
+  }
+  else
+  {
+    if (isInteractive)
+    {
+      if (!vars.contains("HISTFILE"))
+      {
+        vars["HISTFILE"] = state.home + "/.mysh_history";
+      }
+      if (!vars.contains("HISTSIZE"))
+      {
+        vars["HISTSIZE"] = "1000";
+      }
+      if (!vars.contains("PS1"))
+      {
+        vars["PS1"] = "\\w \\$ ";
+      }
+      if (!vars["HISTFILE"].empty())
+      {
+        history.loadFromFile(vars["HISTFILE"]);
+      }
+      std::string rcPath = state.home + "/.myshrc";
+      std::error_code rcEc;
+      if (std::filesystem::is_regular_file(rcPath, rcEc))
+      {
+        std::ifstream rcIfs(rcPath);
+        if (rcIfs)
         {
-          std::cerr << "syntax error: unexpected end of file\n";
-          state.lastStatus = 2;
-          eofIncomplete = true;
+          std::string rcContent;
+          std::string rcLine;
+          while (!state.shouldExit && std::getline(rcIfs, rcLine))
+          {
+            if (!rcContent.empty())
+            {
+              rcContent += '\n';
+            }
+            rcContent += rcLine;
+            if (isCompoundBlockComplete(rcContent))
+            {
+              executeCommandString(rcContent, ctx, &rcIfs);
+              rcContent.clear();
+            }
+          }
         }
-        break;
       }
-      if (!lineBuffer.empty())
-      {
-        lineBuffer += '\n';
-      }
-      lineBuffer += nextLine;
-      if (lineBuffer.empty() || isCompoundBlockComplete(lineBuffer))
-      {
-        break;
-      }
+    }
+
+    while (!state.shouldExit)
+    {
+      reapBackgroundJobs(jobs);
+      jobs.reportDone(std::cout);
+
+      std::string promptStr = "$ ";
       if (isInteractive)
       {
-        std::cout << "> ";
-        std::cout.flush();
+        std::string ps1 = vars.contains("PS1") ? vars["PS1"] : "\\w \\$ ";
+        promptStr = formatPrompt(ps1, buildPromptVars(ctx));
       }
-    }
+      else
+      {
+        std::cout << promptStr;
+      }
+      std::cout.flush();
+      std::cerr.flush();
 
-    if (eofIncomplete)
-    {
-      break;
-    }
-    if (lineBuffer.empty() && std::cin.eof())
-    {
-      break;
-    }
+      std::string lineBuffer;
+      bool eofIncomplete = false;
+      bool gotEof = false;
+      while (true)
+      {
+        std::string nextLine;
+        bool ok = isInteractive
+                      ? readInteractiveLine(lineBuffer.empty() ? promptStr : "> ", ctx, nextLine)
+                      : static_cast<bool>(std::getline(std::cin, nextLine));
+        if (!ok)
+        {
+          gotEof = true;
+          if (!lineBuffer.empty())
+          {
+            std::cerr << "syntax error: unexpected end of file\n";
+            state.lastStatus = 2;
+            eofIncomplete = true;
+          }
+          break;
+        }
+        if (!lineBuffer.empty())
+        {
+          lineBuffer += '\n';
+        }
+        lineBuffer += nextLine;
+        if (lineBuffer.empty() || isCompoundBlockComplete(lineBuffer))
+        {
+          break;
+        }
+        if (!isInteractive)
+        {
+          // Non-interactive continuation
+        }
+      }
 
-    auto histRes = expandHistory(lineBuffer, history.entries());
-    if (!histRes.ok)
-    {
-      std::cerr << histRes.error << '\n';
-      state.lastStatus = 1;
-      continue;
-    }
-    if (histRes.expanded != lineBuffer)
-    {
-      std::cout << histRes.expanded << '\n';
-    }
-    history.record(histRes.expanded);
+      if (eofIncomplete)
+      {
+        break;
+      }
+      if (lineBuffer.empty() && gotEof)
+      {
+        break;
+      }
+      if (lineBuffer.empty())
+      {
+        continue;
+      }
 
-    executeCommandString(histRes.expanded, ctx, &std::cin);
+      auto histRes = expandHistory(lineBuffer, history.entries());
+      if (!histRes.ok)
+      {
+        std::cerr << histRes.error << '\n';
+        state.lastStatus = 1;
+        continue;
+      }
+      if (histRes.expanded != lineBuffer)
+      {
+        std::cout << histRes.expanded << '\n';
+      }
+      history.record(histRes.expanded);
+
+      executeCommandString(histRes.expanded, ctx, &std::cin);
+    }
   }
 
   int finalCode = state.shouldExit ? state.exitCode : state.lastStatus;
@@ -3883,5 +4552,24 @@ int main(int argc, char **argv)
       }
     }
   }
+
+  if (isInteractive)
+  {
+    size_t maxHist = 1000;
+    if (auto it = vars.find("HISTSIZE"); it != vars.end())
+    {
+      size_t parsed = 0;
+      auto [ptr, ec] = std::from_chars(it->second.data(), it->second.data() + it->second.size(), parsed);
+      if (ec == std::errc{} && ptr == it->second.data() + it->second.size())
+      {
+        maxHist = parsed;
+      }
+    }
+    if (auto it = vars.find("HISTFILE"); it != vars.end() && !it->second.empty())
+    {
+      history.saveToFile(it->second, maxHist);
+    }
+  }
+
   return finalCode;
 }

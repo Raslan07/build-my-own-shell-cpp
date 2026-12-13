@@ -376,3 +376,26 @@
 - Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
 - Ran end-to-end `./build/shell` tests in WSL for `if`/`elif`/`else`/`fi`, `while`/`continue`, `for`/`break`, `case` with `*.cpp|*.h)` / `.*)` / `*)`, functions with `local` + `return 42`, and `for ... | wc -l` — all passed.
 - All 18 header test suites compiled and passed with `g++ -std=c++23 -Wall -Wextra -Werror`.
+
+---
+
+## 2026-12-13 — Feature 8: Interactive Terminal UX, Tab Completion, Persistence, and CLI Modes
+
+### Changes Made
+- **[src/history.hpp](file:///d:/codecrafters-shell-cpp/src/history.hpp)**: Added `loadFromFile()`, `saveToFile()`, and `trim()` to `HistoryList`.
+- **[src/completion.hpp](file:///d:/codecrafters-shell-cpp/src/completion.hpp)**: Added self-contained `longestCommonPrefix()`, `collectCompletions()`, and `formatPrompt()` (`\u`, `\h`, `\w`, `\W`, `\$`, `\?`, `\\`, `\[`/`\]`).
+- **[src/main.cpp](file:///d:/codecrafters-shell-cpp/src/main.cpp)**:
+  - Added CLI `-c` and script-file execution modes with `$0` and positional args.
+  - Added interactive startup/shutdown `HISTFILE`/`HISTSIZE` persistence, `~/.myshrc` sourcing, and `PS1` formatting (preserving `"$ "` + `std::getline` when non-interactive).
+  - Implemented RAII raw `termios` line editor (`readInteractiveLine()`) with arrow/Home/End/Ctrl-A/E/K/U/W/L/D/C, Up/Down history, Ctrl-R reverse search, and Tab completion.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**: Added and completed Feature 8 requirements.
+
+### Verification
+- Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
+- Verified `-c` mode (`cli_c:myname:arg1:2`), script file mode (`script:...:hello:42`), and real Linux PTY raw `termios` Tab completion + `PS1` + `HISTFILE` persistence in WSL.
+
+---
+
+## Checkpoint (2026-12-13)
+- **Completed & Committed on `main`**: Features 1 through 8 (`$(...)`, `export`/prefix assignments, POSIX job control & signals, performance optimizations, subshells/groups/`alias`/`source`/`eval`/`exec`, arithmetic/braces/tilde/special params/`test`/`read`/`trap`/`kill`/`wait`, control flow & functions, and `termios`/completion/`HISTFILE`/`PS1`/`-c`/script modes).
+- **Next Up**: Feature 9 — Automated CTest integration test suite (`tests/`), `CMakePresets.json` (Debug+ASan+UBSan / Release), and GitHub Actions Linux CI (`.github/workflows/ci.yml`), followed by `git push origin main`.
