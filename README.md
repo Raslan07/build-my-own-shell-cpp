@@ -26,7 +26,8 @@ A modular POSIX-compliant shell implementation in **C++23**, featuring an intera
 | [src/shell_capstone.hpp](src/shell_capstone.hpp) | `WholeShell::runLine()` integrating lexing, expansion, field splitting, globbing, pipelines, redirections, and execution planning |
 | [src/vt_buffer.hpp](src/vt_buffer.hpp) | Self-contained VT100/ANSI screen buffer with SGR colors, cursor control, and scrollback |
 | [src/tui_state.hpp](src/tui_state.hpp) | JSON telemetry encoder/decoder for live TUI snapshots (`--status-fd`) |
-| [tui/main.cpp](tui/main.cpp) | FTXUI + `forkpty()` split-pane TUI dashboard (`shell_tui`) with live Jobs, History, Vars, and Aliases sidebar |
+| [src/tree.hpp](src/tree.hpp) | Self-contained directory tree builder/formatter powering `tree` and the TUI `Files` tab |
+| [tui/main.cpp](tui/main.cpp) | FTXUI + `forkpty()` split-pane TUI dashboard (`shell_tui`) with live Jobs, Files tree, History, Vars, and Aliases sidebar |
 
 ---
 

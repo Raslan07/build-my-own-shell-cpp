@@ -379,3 +379,17 @@
   - Toggleable (`Ctrl-B`) right sidebar with live tabs for **Jobs**, **History**, **Vars**, and **Aliases/Functions**.
 - Wire `shell_tui` into `CMakeLists.txt` (`find_package(ftxui)` with `FetchContent` v5.0.0 fallback) and `.github/workflows/ci.yml` (`libftxui-dev`).
 - Add unit tests for `vt_buffer.hpp` & `tui_state.hpp` in `tests/header_tests.cpp` and `--status-fd` tests in `tests/shell_integration.py`, then build and verify in WSL.
+
+---
+
+## Stage: Feature 11 — Directory Tree Viewer (`tree` + TUI `Files` Tab) & `ll` Command
+**Status:** Implemented & Verified
+
+### Requirements
+- Add standalone `src/tree.hpp` (pure C++23 `<filesystem>`, no POSIX headers) providing:
+  - `TreeOptions` (`maxDepth`, `showHidden`, `dirsOnly`, `maxEntries`, `asciiOnly`) and `TreeEntry` (`name`, `relativePath`, `isDir`, `depth`).
+  - `buildDirectoryTree(rootPath, opts)` returning sorted entries (directories/files alphabetically, skipping `.git`/`build` unless `-a` or explicit, respecting `maxDepth` and `maxEntries`).
+  - `formatDirectoryTree(rootPath, opts)` rendering clean Unicode (`├──`, `└──`, `│   `) or ASCII (`|--`, `` `-- ``) tree lines with directory/file summary counts.
+- Wire `tree` built-in command (`tree [dir] [-a] [-d] [-L depth]`) and default `ll` alias (`ll='ls -ll'`) into `src/main.cpp` (and update `FEATURE.md` with the `tree` & `ll` prompt).
+- Add a live **Files** tab in `shell_tui` (`tui/main.cpp`) rendering the directory tree of `$PWD` alongside **Jobs**, **History**, **Vars**, and **Aliases** (with `F4` or `r` / auto-refresh on snapshot changes and Up/Down scrolling if needed).
+- Add unit tests for `src/tree.hpp` in `tests/header_tests.cpp` and integration tests for `tree` and `ll` in `tests/shell_integration.py`, then build and verify with `ctest` in WSL.

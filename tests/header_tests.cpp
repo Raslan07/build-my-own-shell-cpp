@@ -1,6 +1,7 @@
 #include <cassert>
 #include <csignal>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -26,6 +27,7 @@
 #include "redirect_applier.hpp"
 #include "redirects.hpp"
 #include "shell_capstone.hpp"
+#include "tree.hpp"
 #include "tui_state.hpp"
 #include "vt_buffer.hpp"
 
@@ -881,6 +883,54 @@ static void testTuiState()
   assert(out.functions == in.functions);
 }
 
+static void testTree()
+{
+  auto tmpRoot = std::filesystem::temp_directory_path() / "posix_shell_cpp_tree_test";
+  std::filesystem::remove_all(tmpRoot);
+  std::filesystem::create_directories(tmpRoot / "sub");
+  std::filesystem::create_directories(tmpRoot / ".hidden_dir");
+  {
+    std::ofstream(tmpRoot / "a.txt") << "hello";
+    std::ofstream(tmpRoot / ".dotfile") << "secret";
+    std::ofstream(tmpRoot / "sub" / "nested.cpp") << "int x;";
+  }
+
+  TreeOptions opts;
+  opts.asciiOnly = true;
+  auto r1 = buildDirectoryTree(tmpRoot, opts);
+  assert(r1.ok && !r1.truncated);
+  assert(r1.dirCount == 1 && r1.fileCount == 2);
+  assert(r1.lines.size() == 3);
+  assert(r1.lines[0].isDir && r1.lines[0].name == "sub" && r1.lines[0].prefix == "|-- ");
+  assert(!r1.lines[1].isDir && r1.lines[1].name == "nested.cpp" && r1.lines[1].prefix == "|   `-- ");
+  assert(!r1.lines[2].isDir && r1.lines[2].name == "a.txt" && r1.lines[2].prefix == "`-- ");
+
+  TreeOptions opts2;
+  opts2.showHidden = true;
+  opts2.dirsOnly = true;
+  opts2.maxDepth = 1;
+  auto r2 = buildDirectoryTree(tmpRoot, opts2);
+  assert(r2.ok && r2.dirCount == 2 && r2.fileCount == 0);
+
+  TreeOptions opts3;
+  opts3.maxEntries = 2;
+  auto r3 = buildDirectoryTree(tmpRoot, opts3);
+  assert(r3.ok && r3.truncated && r3.lines.size() == 2);
+
+  std::string fmt = formatDirectoryTree(tmpRoot, opts);
+  assert(fmt.find("1 directories, 2 files") != std::string::npos);
+
+  TreeOptions uniOpts;
+  std::string fmtUni = formatDirectoryTree(tmpRoot, uniOpts);
+  assert(fmtUni.find("├── sub/") != std::string::npos);
+  assert(fmtUni.find("└── a.txt") != std::string::npos);
+
+  auto rErr = buildDirectoryTree(tmpRoot / "does_not_exist");
+  assert(!rErr.ok && rErr.error == "cannot open directory");
+
+  std::filesystem::remove_all(tmpRoot);
+}
+
 int main()
 {
   testPipeline();
@@ -904,6 +954,7 @@ int main()
   testCompletion();
   testVtBuffer();
   testTuiState();
-  std::cout << "ALL 21 HEADER TEST SUITES PASSED\n";
+  testTree();
+  std::cout << "ALL 22 HEADER TEST SUITES PASSED\n";
   return 0;
 }

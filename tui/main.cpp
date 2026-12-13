@@ -1,3 +1,4 @@
+#include "tree.hpp"
 #include "tui_state.hpp"
 #include "vt_buffer.hpp"
 
@@ -372,8 +373,11 @@ int main(int argc, char **argv)
 
   bool showSidebar = true;
   int sidebarTab = 0;
-  std::vector<std::string> tabNames = {"Jobs", "History", "Vars", "Aliases"};
+  std::vector<std::string> tabNames = {"Jobs", "Files", "History", "Vars", "Aliases"};
   auto tabToggle = ftxui::Toggle(&tabNames, &sidebarTab);
+  TreeResult cachedTree;
+  std::string cachedTreePwd;
+  bool forceTreeRefresh = true;
   int lastPtyRows = 24;
   int lastPtyCols = 80;
 
@@ -479,6 +483,40 @@ int main(int argc, char **argv)
     }
     else if (sidebarTab == 1)
     {
+      if (forceTreeRefresh || snap.pwd != cachedTreePwd)
+      {
+        cachedTree = buildDirectoryTree(snap.pwd, TreeOptions{3, false, false, false, 200});
+        cachedTreePwd = snap.pwd;
+        forceTreeRefresh = false;
+      }
+      if (!cachedTree.ok)
+      {
+        sideRows.push_back(text("tree: " + cachedTree.error) | color(Color::Red));
+      }
+      else
+      {
+        sideRows.push_back(text(cachedTree.rootLabel) | bold | color(Color::Cyan));
+        for (const TreeLine &tl : cachedTree.lines)
+        {
+          auto nameEl = text(tl.name + (tl.isDir ? "/" : ""));
+          if (tl.isDir)
+          {
+            nameEl = nameEl | bold | color(Color::Blue);
+          }
+          sideRows.push_back(hbox({
+              text(tl.prefix) | dim,
+              std::move(nameEl),
+          }));
+        }
+        sideRows.push_back(separator());
+        sideRows.push_back(text(
+            std::to_string(cachedTree.dirCount) + " dirs, " +
+            std::to_string(cachedTree.fileCount) + " files" +
+            (cachedTree.truncated ? " (truncated)" : "")) | dim);
+      }
+    }
+    else if (sidebarTab == 2)
+    {
       if (snap.history.empty())
       {
         sideRows.push_back(text("History is empty") | dim);
@@ -495,7 +533,7 @@ int main(int argc, char **argv)
         }
       }
     }
-    else if (sidebarTab == 2)
+    else if (sidebarTab == 3)
     {
       for (const auto &kv : snap.vars)
       {
@@ -569,6 +607,11 @@ int main(int argc, char **argv)
     if (ev == ftxui::Event::F3)
     {
       sidebarTab = (sidebarTab + 1) % static_cast<int>(tabNames.size());
+      return true;
+    }
+    if (ev == ftxui::Event::F5)
+    {
+      forceTreeRefresh = true;
       return true;
     }
     if (ev == ftxui::Event::PageUp)

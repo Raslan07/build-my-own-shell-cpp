@@ -13,6 +13,7 @@
 #include "pipeline.hpp"
 #include "redirects.hpp"
 #include "shell_capstone.hpp"
+#include "tree.hpp"
 
 #include <algorithm>
 #include <array>
@@ -48,7 +49,7 @@ const std::unordered_set<std::string> &builtinSet()
       "echo", "exit", "type", "pwd", "cd", "unset", "history", "export",
       "jobs", "fg", "bg", "hash", "alias", "unalias", "source", ".", "eval", "exec",
       "true", "false", "test", "[", "read", "trap", "shift", "kill", "wait",
-      "local", "return", "break", "continue"};
+      "local", "return", "break", "continue", "tree"};
   return kBuiltins;
 }
 
@@ -1926,6 +1927,93 @@ bool runShellBuiltin(
     else
     {
       ctx.continueCount = count;
+    }
+    state.lastStatus = 0;
+    return true;
+  }
+
+  if (cmd == "tree")
+  {
+    TreeOptions opts;
+    std::string target = ".";
+    bool hasTarget = false;
+
+    for (size_t i = 1; i < args.size(); ++i)
+    {
+      const std::string &arg = args[i];
+      if (arg == "-a")
+      {
+        opts.showHidden = true;
+      }
+      else if (arg == "-d")
+      {
+        opts.dirsOnly = true;
+      }
+      else if (arg == "--ascii")
+      {
+        opts.asciiOnly = true;
+      }
+      else if (arg == "-L")
+      {
+        if (i + 1 >= args.size())
+        {
+          err << "tree: -L requires a non-negative integer depth\n";
+          state.lastStatus = 2;
+          return true;
+        }
+        const std::string &depthStr = args[++i];
+        int depth = -1;
+        auto [ptr, ec] = std::from_chars(depthStr.data(), depthStr.data() + depthStr.size(), depth);
+        if (ec != std::errc{} || ptr != depthStr.data() + depthStr.size() || depth < 0)
+        {
+          err << "tree: invalid level '" << depthStr << "'\n";
+          state.lastStatus = 2;
+          return true;
+        }
+        opts.maxDepth = depth;
+      }
+      else if (arg.starts_with('-') && arg.size() > 1)
+      {
+        err << "tree: invalid option '" << arg << "'\n";
+        state.lastStatus = 2;
+        return true;
+      }
+      else if (!hasTarget)
+      {
+        target = arg;
+        hasTarget = true;
+      }
+      else
+      {
+        err << "tree: too many arguments\n";
+        state.lastStatus = 2;
+        return true;
+      }
+    }
+
+    std::filesystem::path targetPath(target);
+    if (!targetPath.is_absolute())
+    {
+      targetPath = std::filesystem::path(state.pwd) / targetPath;
+    }
+
+    TreeResult res = buildDirectoryTree(targetPath, opts);
+    if (!res.ok)
+    {
+      err << "tree: " << target << ": " << res.error << '\n';
+      state.lastStatus = 1;
+      return true;
+    }
+    res.rootLabel = target;
+    out << res.rootLabel << '\n';
+    for (const TreeLine &line : res.lines)
+    {
+      out << line.prefix << line.name << (line.isDir ? "/" : "") << '\n';
+    }
+    out << '\n' << res.dirCount << " directories, " << res.fileCount << " files\n";
+    if (res.truncated)
+    {
+      out << "... (truncated)\n";
     }
     state.lastStatus = 0;
     return true;
@@ -4461,6 +4549,7 @@ int main(int argc, char **argv)
   RuntimeContext ctx{
       state, vars, exportedVars, history, jobs, isInteractive, shellPgid, {}, std::move(initialPath), {},
       std::move(shellName), std::move(positionalArgs), shellPid, {}, false, {}, {}, 0, 0, 0, 0, false, 0};
+  ctx.aliases["ll"] = "ls -ll";
 
   if (dashCMode)
   {

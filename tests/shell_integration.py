@@ -298,6 +298,43 @@ def test_pty_tab_ps1_histfile(shell_bin: str, tmp: Path) -> None:
     assert "echo pty_tab" in hist_file.read_text()
 
 
+def test_tree_and_default_ll(shell_bin: str, tmp: Path) -> None:
+    tree_dir = tmp / "tree_root"
+    (tree_dir / "sub").mkdir(parents=True)
+    (tree_dir / ".git").mkdir()
+    (tree_dir / "file.txt").write_text("hi\n")
+    (tree_dir / "sub" / "deep.txt").write_text("deep\n")
+
+    script = (
+        "alias ll\n"
+        f"cd {tree_dir}\n"
+        "ll\n"
+        "alias ll='echo custom_ll'\n"
+        "ll\n"
+        f"tree --ascii {tree_dir}\n"
+        f"tree --ascii -d -L 1 {tree_dir}\n"
+        f"tree --ascii -a -L 1 {tree_dir}\n"
+        f"tree {tmp}/no_such_dir\n"
+        "echo tree_missing=$?\n"
+        "tree -L bad\n"
+        "echo tree_bad_l=$?\n"
+        "exit 0\n"
+    )
+    res = run_shell(shell_bin, script)
+    assert res.returncode == 0, res.stderr
+    cleaned = strip_prompts(res.stdout)
+    assert "alias ll='ls -ll'" in cleaned
+    assert "file.txt" in cleaned
+    assert "custom_ll" in cleaned
+    assert "|-- sub/" in cleaned
+    assert "`-- file.txt" in cleaned
+    assert "1 directories, 2 files" in cleaned
+    assert "1 directories, 0 files" in cleaned
+    assert ".git/" in cleaned
+    assert "tree_missing=1" in cleaned
+    assert "tree_bad_l=2" in cleaned
+
+
 def test_status_fd_telemetry(shell_bin: str, tmp: Path) -> None:
     r_fd, w_fd = os.pipe()
     os.set_inheritable(w_fd, True)
@@ -338,6 +375,7 @@ def test_shell_tui_pty_smoke(shell_bin: str, tmp: Path) -> None:
     tui_bin = Path(shell_bin).with_name("shell_tui")
     if not tui_bin.exists():
         return
+    (tmp / "tui_tree_file.txt").write_text("hi\n")
     master_fd, slave_fd = pty.openpty()
     fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
     env = os.environ.copy()
@@ -373,6 +411,8 @@ def test_shell_tui_pty_smoke(shell_bin: str, tmp: Path) -> None:
         drain(0.4)
         os.write(master_fd, b"echo tui_ctest_ok\r")
         drain(0.4)
+        os.write(master_fd, b"\x1bOR")  # F3 -> Files tab
+        drain(0.4)
         os.write(master_fd, b"exit\r")
         drain(0.5)
         proc.wait(timeout=5)
@@ -383,6 +423,7 @@ def test_shell_tui_pty_smoke(shell_bin: str, tmp: Path) -> None:
     assert proc.returncode == 0, f"shell_tui rc={proc.returncode}"
     assert "POSIX Shell TUI" in txt
     assert "tui_ctest_ok" in txt
+    assert "tui_tree_file.txt" in txt
 
 
 def main() -> int:
@@ -399,6 +440,7 @@ def main() -> int:
         test_arith_braces_tilde_test_read_trap_cli(shell_bin, tmp)
         test_control_flow_and_functions(shell_bin)
         test_pty_tab_ps1_histfile(shell_bin, tmp)
+        test_tree_and_default_ll(shell_bin, tmp)
         test_status_fd_telemetry(shell_bin, tmp)
         test_shell_tui_pty_smoke(shell_bin, tmp)
     print("ALL SHELL INTEGRATION TESTS PASSED")

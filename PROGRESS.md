@@ -436,3 +436,17 @@
 ### Verification
 - Built `shell`, `shell_tui`, and `header_tests` cleanly in WSL via CMake (`[100%] Built target shell_tui`, `[100%] Built target header_tests`).
 - Ran `ctest --test-dir ./build --output-on-failure` in WSL: **2/2 passed** (`HeaderUnitTests` + `ShellIntegrationTests`).
+
+---
+
+## 2026-12-13 — Feature 11: Directory Tree Viewer (`tree` + TUI `Files` Tab) & `ll` Command
+
+### Changes Made
+- **[src/tree.hpp](file:///d:/codecrafters-shell-cpp/src/tree.hpp)**: Added self-contained `TreeOptions`, `TreeLine`, `TreeResult`, `buildDirectoryTree()`, and `formatDirectoryTree()` (`maxDepth`, `showHidden`, `dirsOnly`, `asciiOnly`, `maxEntries` truncation, dir-first sorting).
+- **[src/main.cpp](file:///d:/codecrafters-shell-cpp/src/main.cpp)**: Added `tree` built-in (`-a`, `-d`, `--ascii`, `-L <depth>`, optional path) and initialized default alias `ll='ls -ll'`.
+- **[tui/main.cpp](file:///d:/codecrafters-shell-cpp/tui/main.cpp)**: Added live **Files** tab (`{"Jobs", "Files", "History", "Vars", "Aliases"}`) rendering the `$PWD` directory tree with `F5` refresh and automatic updates on directory changes.
+- **[tests/header_tests.cpp](file:///d:/codecrafters-shell-cpp/tests/header_tests.cpp)** & **[tests/shell_integration.py](file:///d:/codecrafters-shell-cpp/tests/shell_integration.py)**: Added `testTree()` (22 header suites), `test_tree_and_default_ll()`, and TUI `F3` `Files` tab PTY smoke check.
+
+### Verification
+- Built `shell`, `shell_tui`, and `header_tests` cleanly in WSL for both default and `linux-debug-asan` (ASan + UBSan) presets.
+- Ran `ctest --test-dir ./build --output-on-failure` (**2/2 passed**, `2.32s`) and `ctest --preset linux-debug-asan` (**2/2 passed**, `4.02s`).
