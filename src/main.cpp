@@ -1,6 +1,7 @@
 #include "arithmetic.hpp"
 #include "braces.hpp"
 #include "builtins.hpp"
+#include "control_flow.hpp"
 #include "expand.hpp"
 #include "glob.hpp"
 #include "heredoc.hpp"
@@ -41,7 +42,8 @@ const std::unordered_set<std::string> &builtinSet()
   static const std::unordered_set<std::string> kBuiltins = {
       "echo", "exit", "type", "pwd", "cd", "unset", "history", "export",
       "jobs", "fg", "bg", "hash", "alias", "unalias", "source", ".", "eval", "exec",
-      "true", "false", "test", "[", "read", "trap", "shift", "kill", "wait"};
+      "true", "false", "test", "[", "read", "trap", "shift", "kill", "wait",
+      "local", "return", "break", "continue"};
   return kBuiltins;
 }
 
@@ -412,6 +414,14 @@ struct RuntimeContext
   pid_t shellPid = 0;
   std::unordered_map<int, std::string> traps;
   bool stdinRedirected = false;
+  std::unordered_map<std::string, std::vector<RawToken>> functions;
+  std::vector<std::unordered_map<std::string, std::optional<std::string>>> localVarScopes;
+  int loopDepth = 0;
+  int breakCount = 0;
+  int continueCount = 0;
+  int functionDepth = 0;
+  bool returning = false;
+  int returnCode = 0;
 };
 
 void syncHashCache(RuntimeContext &ctx)
@@ -1283,10 +1293,29 @@ bool runShellBuiltin(
       return true;
     }
 
+    std::string scriptContent;
     std::string scriptLine;
     while (!state.shouldExit && std::getline(ifs, scriptLine))
     {
-      executeCommandString(scriptLine, ctx, &ifs);
+      if (!scriptContent.empty())
+      {
+        scriptContent += '\n';
+      }
+      scriptContent += scriptLine;
+      if (isCompoundBlockComplete(scriptContent))
+      {
+        executeCommandString(scriptContent, ctx, &ifs);
+        scriptContent.clear();
+        if (ctx.returning || ctx.breakCount > 0 || ctx.continueCount > 0)
+        {
+          break;
+        }
+      }
+    }
+    if (!scriptContent.empty() && !state.shouldExit)
+    {
+      err << cmd << ": syntax error: unexpected end of file\n";
+      state.lastStatus = 2;
     }
     return true;
   }
@@ -1792,6 +1821,111 @@ bool runShellBuiltin(
     return true;
   }
 
+  if (cmd == "local")
+  {
+    if (ctx.functionDepth <= 0 || ctx.localVarScopes.empty())
+    {
+      err << "local: can only be used in a function\n";
+      state.lastStatus = 1;
+      return true;
+    }
+    auto &scope = ctx.localVarScopes.back();
+    int status = 0;
+    for (size_t i = 1; i < args.size(); ++i)
+    {
+      std::string name;
+      std::string_view rhs;
+      bool hasEq = isAssignmentWord(args[i], name, rhs);
+      if (!hasEq)
+      {
+        if (readVarNameLen(args[i]) != args[i].size())
+        {
+          err << "local: `" << args[i] << "': not a valid identifier\n";
+          status = 1;
+          continue;
+        }
+        name = args[i];
+      }
+      if (!scope.contains(name))
+      {
+        auto it = vars.find(name);
+        scope[name] = (it != vars.end()) ? std::optional<std::string>(it->second) : std::nullopt;
+      }
+      if (hasEq)
+      {
+        vars[name] = std::string(rhs);
+      }
+      else if (!vars.contains(name))
+      {
+        vars[name] = "";
+      }
+    }
+    state.lastStatus = status;
+    return true;
+  }
+
+  if (cmd == "return")
+  {
+    int code = state.lastStatus;
+    if (args.size() >= 2)
+    {
+      long long val = 0;
+      auto [ptr, ec] = std::from_chars(args[1].data(), args[1].data() + args[1].size(), val);
+      if (ec != std::errc{} || ptr != args[1].data() + args[1].size())
+      {
+        err << "return: " << args[1] << ": numeric argument required\n";
+        code = 2;
+      }
+      else
+      {
+        code = static_cast<int>(((val % 256) + 256) % 256);
+      }
+    }
+    if (ctx.functionDepth <= 0)
+    {
+      err << "return: can only `return' from a function or sourced script\n";
+      state.lastStatus = 2;
+      return true;
+    }
+    ctx.returning = true;
+    ctx.returnCode = code;
+    state.lastStatus = code;
+    return true;
+  }
+
+  if (cmd == "break" || cmd == "continue")
+  {
+    if (ctx.loopDepth <= 0)
+    {
+      err << cmd << ": only meaningful in a `for', `while', or `until' loop\n";
+      state.lastStatus = 0;
+      return true;
+    }
+    int count = 1;
+    if (args.size() >= 2)
+    {
+      long long val = 0;
+      auto [ptr, ec] = std::from_chars(args[1].data(), args[1].data() + args[1].size(), val);
+      if (ec != std::errc{} || ptr != args[1].data() + args[1].size() || val <= 0)
+      {
+        err << cmd << ": " << args[1] << ": numeric argument required\n";
+        state.lastStatus = 1;
+        return true;
+      }
+      count = static_cast<int>(std::min<long long>(val, ctx.loopDepth));
+    }
+    if (cmd == "break")
+    {
+      ctx.breakCount = count;
+    }
+    else
+    {
+      ctx.continueCount = count;
+    }
+    state.lastStatus = 0;
+    return true;
+  }
+
   if (cmd == "fg")
   {
     std::string_view spec = (args.size() >= 2) ? std::string_view(args[1]) : std::string_view{};
@@ -2045,7 +2179,8 @@ std::string runPosixCommandSubstitution(
     RuntimeContext subCtx{
         subState, subVars, subExported, ctx.history, subJobs, false, getpid(),
         ctx.cmdHash, ctx.cachedPathEnv, ctx.aliases,
-        ctx.shellName, ctx.positionalArgs, ctx.shellPid, {}};
+        ctx.shellName, ctx.positionalArgs, ctx.shellPid, {}, false,
+        ctx.functions, {}, 0, 0, 0, 0, false, 0};
 
     int rc = executeCommandString(innerCmd, subCtx, nullptr);
     std::cout.flush();
@@ -2347,6 +2482,42 @@ void expandSpecialParams(
   outExpandedRaw.push_back(std::move(cur));
 }
 
+bool matchCasePattern(std::string_view pattern, std::string_view text)
+{
+  size_t pi = 0;
+  size_t ti = 0;
+  size_t starPi = std::string_view::npos;
+  size_t starTi = 0;
+
+  while (ti < text.size())
+  {
+    if (pi < pattern.size() && pattern[pi] == '*')
+    {
+      starPi = pi++;
+      starTi = ti;
+    }
+    else if (pi < pattern.size() && matchAtom(pattern, pi, text[ti]))
+    {
+      ++ti;
+    }
+    else if (starPi != std::string_view::npos)
+    {
+      pi = starPi + 1;
+      ti = ++starTi;
+    }
+    else
+    {
+      return false;
+    }
+  }
+
+  while (pi < pattern.size() && pattern[pi] == '*')
+  {
+    ++pi;
+  }
+  return pi == pattern.size();
+}
+
 int executePipelineItem(
     const std::vector<RawToken> &rawTokens,
     const std::vector<HereDocBody> &allHereDocs,
@@ -2364,17 +2535,16 @@ int executePipelineItem(
     return runPosixCommandSubstitution(inner, ctx, cmdSubStatus, hasCmdSubStatus);
   };
 
-  // Split rawTokens into pipeline stages on top-level '|' (parenDepth == 0 && braceDepth == 0).
+  // Split rawTokens into pipeline stages on top-level '|' (CompoundDepth::isZero()).
   std::vector<std::vector<RawToken>> rawStages;
   {
     std::vector<RawToken> cur;
-    int parenDepth = 0;
-    int braceDepth = 0;
+    cf_detail::CompoundDepth depth;
     bool atCmdStart = true;
 
     for (const RawToken &rt : rawTokens)
     {
-      if (rt.kind == TokenKind::Pipe && parenDepth == 0 && braceDepth == 0)
+      if (rt.kind == TokenKind::Pipe && depth.isZero())
       {
         if (cur.empty())
         {
@@ -2387,38 +2557,13 @@ int executePipelineItem(
         continue;
       }
 
-      if (rt.kind == TokenKind::LParen)
+      if (rt.kind == TokenKind::RParen && depth.paren == 0 && depth.caseCnt == 0)
       {
-        ++parenDepth;
-        atCmdStart = true;
+        std::cerr << "syntax error near unexpected token `)'\n";
+        return 2;
       }
-      else if (rt.kind == TokenKind::RParen)
-      {
-        if (parenDepth == 0)
-        {
-          std::cerr << "syntax error near unexpected token `)'\n";
-          return 2;
-        }
-        --parenDepth;
-        atCmdStart = false;
-      }
-      else if (rt.kind == TokenKind::Word && rt.raw == "{" && atCmdStart)
-      {
-        ++braceDepth;
-        atCmdStart = true;
-      }
-      else if (rt.kind == TokenKind::Word && rt.raw == "}" && braceDepth > 0)
-      {
-        --braceDepth;
-        atCmdStart = false;
-      }
-      else
-      {
-        atCmdStart = (rt.kind == TokenKind::Pipe || rt.kind == TokenKind::And ||
-                      rt.kind == TokenKind::Or || rt.kind == TokenKind::Semi ||
-                      rt.kind == TokenKind::Background);
-      }
-
+      depth.update(rt, atCmdStart);
+      atCmdStart = cf_detail::isNextCmdStartAfter(rt);
       cur.push_back(rt);
     }
 
@@ -2430,12 +2575,28 @@ int executePipelineItem(
     rawStages.push_back(std::move(cur));
   }
 
+  enum class StageKind
+  {
+    Simple,
+    Subshell,
+    BraceGroup,
+    If,
+    Loop,
+    For,
+    Case,
+    FuncDef
+  };
+
   struct PreparedStage
   {
-    bool isSubshell = false;
-    bool isBraceGroup = false;
+    StageKind kind = StageKind::Simple;
     std::vector<RawToken> innerTokens;
     size_t innerHereDocStart = 0;
+    ParsedIf ifData;
+    ParsedLoop loopData;
+    ParsedFor forData;
+    ParsedCase caseData;
+    ParsedFuncDef funcData;
     std::vector<std::string> args;
     std::vector<bool> assignFlags;
     std::vector<std::pair<std::string, std::string>> prefixAssigns;
@@ -2503,6 +2664,274 @@ int executePipelineItem(
     return true;
   };
 
+  auto parseTrailingRedirects = [&](const std::vector<RawToken> &rs, size_t afterEnd, std::vector<Redirection> &outRedirs) -> int {
+    if (afterEnd >= rs.size())
+    {
+      return 0;
+    }
+    std::vector<RawToken> trailRaw(
+        rs.begin() + static_cast<std::vector<RawToken>::difference_type>(afterEnd),
+        rs.end());
+    std::vector<Token> trailTokens;
+    std::vector<bool> trailFlags;
+    if (!expandAndParseTokens(trailRaw, trailTokens, trailFlags))
+    {
+      return 1;
+    }
+    auto redirRes = parseRedirects(trailTokens);
+    if (!redirRes.ok)
+    {
+      std::cerr << redirRes.error << '\n';
+      return 2;
+    }
+    if (!redirRes.args.empty())
+    {
+      std::cerr << "syntax error near unexpected token `" << redirRes.args[0] << "'\n";
+      return 2;
+    }
+    outRedirs = std::move(redirRes.redirects);
+    return 0;
+  };
+
+  auto runCompoundStage = [&](PreparedStage &st) -> int {
+    if (st.kind == StageKind::BraceGroup || st.kind == StageKind::Subshell)
+    {
+      size_t innerCursor = st.innerHereDocStart;
+      return executeRawTokens(st.innerTokens, allHereDocs, innerCursor, ctx);
+    }
+    if (st.kind == StageKind::FuncDef)
+    {
+      ctx.functions[st.funcData.name] = st.funcData.body;
+      state.lastStatus = 0;
+      return 0;
+    }
+    if (st.kind == StageKind::If)
+    {
+      for (const IfClause &br : st.ifData.branches)
+      {
+        size_t cCursor = st.innerHereDocStart;
+        int condRc = executeRawTokens(br.cond, allHereDocs, cCursor, ctx);
+        if (state.shouldExit || ctx.returning || ctx.breakCount > 0 || ctx.continueCount > 0)
+        {
+          return condRc;
+        }
+        if (condRc == 0)
+        {
+          size_t bCursor = st.innerHereDocStart;
+          int bodyRc = executeRawTokens(br.body, allHereDocs, bCursor, ctx);
+          state.lastStatus = bodyRc;
+          return bodyRc;
+        }
+      }
+      if (!st.ifData.elseBody.empty())
+      {
+        size_t eCursor = st.innerHereDocStart;
+        int elseRc = executeRawTokens(st.ifData.elseBody, allHereDocs, eCursor, ctx);
+        state.lastStatus = elseRc;
+        return elseRc;
+      }
+      state.lastStatus = 0;
+      return 0;
+    }
+    if (st.kind == StageKind::Loop)
+    {
+      ++ctx.loopDepth;
+      int lastBodyStatus = 0;
+      while (!state.shouldExit && !ctx.returning)
+      {
+        size_t cCursor = st.innerHereDocStart;
+        int condRc = executeRawTokens(st.loopData.cond, allHereDocs, cCursor, ctx);
+        if (state.shouldExit || ctx.returning)
+        {
+          break;
+        }
+        if (ctx.breakCount > 0)
+        {
+          --ctx.breakCount;
+          break;
+        }
+        if (ctx.continueCount > 0)
+        {
+          --ctx.continueCount;
+          if (ctx.continueCount > 0)
+            break;
+          continue;
+        }
+        bool condTrue = st.loopData.isUntil ? (condRc != 0) : (condRc == 0);
+        if (!condTrue)
+        {
+          break;
+        }
+        size_t bCursor = st.innerHereDocStart;
+        lastBodyStatus = executeRawTokens(st.loopData.body, allHereDocs, bCursor, ctx);
+        if (state.shouldExit || ctx.returning)
+        {
+          break;
+        }
+        if (ctx.breakCount > 0)
+        {
+          --ctx.breakCount;
+          break;
+        }
+        if (ctx.continueCount > 0)
+        {
+          --ctx.continueCount;
+          if (ctx.continueCount > 0)
+            break;
+        }
+      }
+      --ctx.loopDepth;
+      state.lastStatus = lastBodyStatus;
+      return lastBodyStatus;
+    }
+    if (st.kind == StageKind::For)
+    {
+      std::vector<std::string> items;
+      if (st.forData.hasIn)
+      {
+        std::vector<Token> wlTokens;
+        std::vector<bool> wlFlags;
+        if (!expandAndParseTokens(st.forData.wordList, wlTokens, wlFlags))
+        {
+          return 1;
+        }
+        for (const Token &wt : wlTokens)
+        {
+          items.push_back(wt.text);
+        }
+      }
+      else
+      {
+        items = ctx.positionalArgs;
+      }
+
+      ++ctx.loopDepth;
+      int lastBodyStatus = 0;
+      for (const std::string &item : items)
+      {
+        if (state.shouldExit || ctx.returning)
+        {
+          break;
+        }
+        vars[st.forData.varName] = item;
+        size_t bCursor = st.innerHereDocStart;
+        lastBodyStatus = executeRawTokens(st.forData.body, allHereDocs, bCursor, ctx);
+        if (state.shouldExit || ctx.returning)
+        {
+          break;
+        }
+        if (ctx.breakCount > 0)
+        {
+          --ctx.breakCount;
+          break;
+        }
+        if (ctx.continueCount > 0)
+        {
+          --ctx.continueCount;
+          if (ctx.continueCount > 0)
+            break;
+        }
+      }
+      --ctx.loopDepth;
+      state.lastStatus = lastBodyStatus;
+      return lastBodyStatus;
+    }
+    if (st.kind == StageKind::Case)
+    {
+      std::string wordVal;
+      if (!st.caseData.word.empty())
+      {
+        std::vector<std::string> specWords;
+        expandSpecialParams(st.caseData.word[0].raw, ctx, specWords);
+        if (!specWords.empty())
+        {
+          std::vector<LexedWord> exp;
+          std::string expErr;
+          if (!expandWordToWords(specWords[0], vars, state.lastStatus, false, exp, expErr, cmdRunner))
+          {
+            std::cerr << expErr << '\n';
+            return 1;
+          }
+          if (!exp.empty())
+          {
+            wordVal = std::move(exp[0].text);
+          }
+        }
+      }
+
+      for (const CaseArm &arm : st.caseData.arms)
+      {
+        bool matched = false;
+        auto testPatToken = [&](const RawToken &pt) -> bool {
+          std::vector<std::string> specWords;
+          expandSpecialParams(pt.raw, ctx, specWords);
+          std::string rawPat = specWords.empty() ? std::string{} : specWords[0];
+          std::vector<LexedWord> exp;
+          std::string expErr;
+          if (!expandWordToWords(rawPat, vars, state.lastStatus, false, exp, expErr, cmdRunner))
+          {
+            return false;
+          }
+          std::string globPat = exp.empty() ? std::string{} : exp[0].globPattern;
+          return matchCasePattern(globPat, wordVal);
+        };
+
+        for (const RawToken &pt : arm.patterns)
+        {
+          if (pt.kind != TokenKind::Pipe && testPatToken(pt))
+          {
+            matched = true;
+            break;
+          }
+        }
+        if (matched)
+        {
+          size_t aCursor = st.innerHereDocStart;
+          int armRc = executeRawTokens(arm.body, allHereDocs, aCursor, ctx);
+          state.lastStatus = armRc;
+          return armRc;
+        }
+      }
+      state.lastStatus = 0;
+      return 0;
+    }
+    return 0;
+  };
+
+  auto invokeShellFunction = [&](const std::string &funcName, const std::vector<std::string> &args) -> int {
+    auto savedPositional = std::move(ctx.positionalArgs);
+    ctx.positionalArgs.assign(args.begin() + 1, args.end());
+    ctx.localVarScopes.emplace_back();
+    ++ctx.functionDepth;
+
+    size_t fnCursor = 0;
+    int rc = executeRawTokens(ctx.functions.at(funcName), allHereDocs, fnCursor, ctx);
+
+    auto &scope = ctx.localVarScopes.back();
+    for (const auto &[k, optVal] : scope)
+    {
+      if (optVal.has_value())
+      {
+        vars[k] = *optVal;
+      }
+      else
+      {
+        vars.erase(k);
+      }
+    }
+    ctx.localVarScopes.pop_back();
+    ctx.positionalArgs = std::move(savedPositional);
+    --ctx.functionDepth;
+
+    if (ctx.returning)
+    {
+      rc = ctx.returnCode;
+      ctx.returning = false;
+    }
+    state.lastStatus = rc;
+    return rc;
+  };
+
   const size_t n = rawStages.size();
   std::vector<PreparedStage> stages(n);
 
@@ -2517,6 +2946,14 @@ int executePipelineItem(
 
     bool isSubshell = (rs[0].kind == TokenKind::LParen);
     bool isBrace = (!isSubshell && rs[0].kind == TokenKind::Word && rs[0].raw == "{");
+    bool isIf = (!isSubshell && rs[0].kind == TokenKind::Word && rs[0].raw == "if");
+    bool isLoop = (!isSubshell && rs[0].kind == TokenKind::Word &&
+                   (rs[0].raw == "while" || rs[0].raw == "until"));
+    bool isFor = (!isSubshell && rs[0].kind == TokenKind::Word && rs[0].raw == "for");
+    bool isCase = (!isSubshell && rs[0].kind == TokenKind::Word && rs[0].raw == "case");
+    bool isFuncLook = (!isSubshell && rs[0].kind == TokenKind::Word &&
+                       ((rs[0].raw == "function") ||
+                        (rs.size() >= 3 && rs[1].kind == TokenKind::LParen && rs[2].kind == TokenKind::RParen)));
 
     if (isSubshell || isBrace)
     {
@@ -2562,9 +2999,7 @@ int executePipelineItem(
           }
           else
           {
-            atCmdStart = (rs[k].kind == TokenKind::Pipe || rs[k].kind == TokenKind::And ||
-                          rs[k].kind == TokenKind::Or || rs[k].kind == TokenKind::Semi ||
-                          rs[k].kind == TokenKind::Background || rs[k].kind == TokenKind::LParen);
+            atCmdStart = cf_detail::isNextCmdStartAfter(rs[k]);
           }
         }
       }
@@ -2575,38 +3010,94 @@ int executePipelineItem(
         return 2;
       }
 
-      stages[i].isSubshell = isSubshell;
-      stages[i].isBraceGroup = isBrace;
+      stages[i].kind = isSubshell ? StageKind::Subshell : StageKind::BraceGroup;
       stages[i].innerTokens.assign(
           rs.begin() + 1,
           rs.begin() + static_cast<std::vector<RawToken>::difference_type>(closeIdx));
       stages[i].innerHereDocStart = hereDocCursor;
       hereDocCursor += countHereDocsInRaw(stages[i].innerTokens);
 
-      std::vector<RawToken> trailRaw(
-          rs.begin() + static_cast<std::vector<RawToken>::difference_type>(closeIdx + 1),
-          rs.end());
-      if (!trailRaw.empty())
+      int trRc = parseTrailingRedirects(rs, closeIdx + 1, stages[i].redirects);
+      if (trRc != 0)
+        return trRc;
+    }
+    else if (isIf)
+    {
+      ParsedIf p = parseIfBlock(rs, 0, rs.size());
+      if (!p.error.empty())
       {
-        std::vector<Token> trailTokens;
-        std::vector<bool> trailFlags;
-        if (!expandAndParseTokens(trailRaw, trailTokens, trailFlags))
-        {
-          return 1;
-        }
-        auto redirRes = parseRedirects(trailTokens);
-        if (!redirRes.ok)
-        {
-          std::cerr << redirRes.error << '\n';
-          return 2;
-        }
-        if (!redirRes.args.empty())
-        {
-          std::cerr << "syntax error near unexpected token `" << redirRes.args[0] << "'\n";
-          return 2;
-        }
-        stages[i].redirects = std::move(redirRes.redirects);
+        std::cerr << p.error << '\n';
+        return 2;
       }
+      stages[i].kind = StageKind::If;
+      stages[i].ifData = std::move(p);
+      stages[i].innerHereDocStart = hereDocCursor;
+      hereDocCursor += countHereDocsInRaw(rs);
+      int trRc = parseTrailingRedirects(rs, stages[i].ifData.afterEnd, stages[i].redirects);
+      if (trRc != 0)
+        return trRc;
+    }
+    else if (isLoop)
+    {
+      ParsedLoop p = parseWhileUntilBlock(rs, 0, rs.size());
+      if (!p.error.empty())
+      {
+        std::cerr << p.error << '\n';
+        return 2;
+      }
+      stages[i].kind = StageKind::Loop;
+      stages[i].loopData = std::move(p);
+      stages[i].innerHereDocStart = hereDocCursor;
+      hereDocCursor += countHereDocsInRaw(rs);
+      int trRc = parseTrailingRedirects(rs, stages[i].loopData.afterEnd, stages[i].redirects);
+      if (trRc != 0)
+        return trRc;
+    }
+    else if (isFor)
+    {
+      ParsedFor p = parseForBlock(rs, 0, rs.size());
+      if (!p.error.empty())
+      {
+        std::cerr << p.error << '\n';
+        return 2;
+      }
+      stages[i].kind = StageKind::For;
+      stages[i].forData = std::move(p);
+      stages[i].innerHereDocStart = hereDocCursor;
+      hereDocCursor += countHereDocsInRaw(rs);
+      int trRc = parseTrailingRedirects(rs, stages[i].forData.afterEnd, stages[i].redirects);
+      if (trRc != 0)
+        return trRc;
+    }
+    else if (isCase)
+    {
+      ParsedCase p = parseCaseBlock(rs, 0, rs.size());
+      if (!p.error.empty())
+      {
+        std::cerr << p.error << '\n';
+        return 2;
+      }
+      stages[i].kind = StageKind::Case;
+      stages[i].caseData = std::move(p);
+      stages[i].innerHereDocStart = hereDocCursor;
+      hereDocCursor += countHereDocsInRaw(rs);
+      int trRc = parseTrailingRedirects(rs, stages[i].caseData.afterEnd, stages[i].redirects);
+      if (trRc != 0)
+        return trRc;
+    }
+    else if (isFuncLook)
+    {
+      ParsedFuncDef p = parseFunctionDef(rs, 0, rs.size());
+      if (!p.error.empty())
+      {
+        std::cerr << p.error << '\n';
+        return 2;
+      }
+      stages[i].kind = StageKind::FuncDef;
+      stages[i].funcData = std::move(p);
+      int trRc = parseTrailingRedirects(rs, stages[i].funcData.afterEnd, stages[i].redirects);
+      if (trRc != 0)
+        return trRc;
     }
     else
     {
@@ -2693,46 +3184,47 @@ int executePipelineItem(
     }
   }
 
-  // Single brace group in foreground runs in the current shell (preserving/restoring fds if redirected).
-  if (n == 1 && !isBackground && stages[0].isBraceGroup)
+  // Single non-subshell compound statement in foreground runs in the current shell (preserving/restoring fds if redirected).
+  if (n == 1 && !isBackground && stages[0].kind != StageKind::Simple && stages[0].kind != StageKind::Subshell)
   {
-    int savedFds[3] = {-1, -1, -1};
-    bool hasRedirs = !stages[0].redirects.empty();
-    if (hasRedirs)
+    std::vector<std::pair<int, int>> savedFds;
+    bool prevStdinRedir = ctx.stdinRedirected;
+    if (!stages[0].redirects.empty())
     {
-      savedFds[0] = dup(STDIN_FILENO);
-      savedFds[1] = dup(STDOUT_FILENO);
-      savedFds[2] = dup(STDERR_FILENO);
+      std::unordered_set<int> fdsToSave = {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO};
+      for (const Redirection &r : stages[0].redirects)
+      {
+        fdsToSave.insert(r.fd);
+        if (r.fd == STDIN_FILENO)
+          ctx.stdinRedirected = true;
+      }
+      for (int fd : fdsToSave)
+        savedFds.emplace_back(fd, dup(fd));
       if (!applyChildRedirections(stages[0].redirects, stages[0].hereDocs))
       {
-        for (int sfd : savedFds)
+        for (const auto &[fd, sfd] : savedFds)
         {
-          if (sfd >= 0)
-            close(sfd);
+          if (sfd >= 0) { dup2(sfd, fd); close(sfd); }
+          else { close(fd); }
         }
+        ctx.stdinRedirected = prevStdinRedir;
         return 1;
       }
     }
-    size_t innerCursor = stages[0].innerHereDocStart;
-    int rc = executeRawTokens(stages[0].innerTokens, allHereDocs, innerCursor, ctx);
+    int rc = runCompoundStage(stages[0]);
     std::cout.flush();
     std::cerr.flush();
-    if (hasRedirs)
+    for (const auto &[fd, sfd] : savedFds)
     {
-      for (int fd = 0; fd < 3; ++fd)
-      {
-        if (savedFds[fd] >= 0)
-        {
-          dup2(savedFds[fd], fd);
-          close(savedFds[fd]);
-        }
-      }
+      if (sfd >= 0) { dup2(sfd, fd); close(sfd); }
+      else { close(fd); }
     }
+    ctx.stdinRedirected = prevStdinRedir;
     return rc;
   }
 
   // `exec` in parent shell applies redirections permanently and optionally replaces the shell process.
-  if (n == 1 && !isBackground && !stages[0].isSubshell && !stages[0].isBraceGroup &&
+  if (n == 1 && !isBackground && stages[0].kind == StageKind::Simple &&
       stages[0].prefixAssigns.empty() && !stages[0].args.empty() && stages[0].args[0] == "exec")
   {
     if (!stages[0].redirects.empty() && !applyChildRedirections(stages[0].redirects, stages[0].hereDocs))
@@ -2748,12 +3240,14 @@ int executePipelineItem(
     return state.lastStatus;
   }
 
-  // Builtins and assignments run in-shell ONLY when alone, simple, without prefix assignments, and in foreground.
-  if (n == 1 && !stages[0].isSubshell && !stages[0].isBraceGroup &&
+  // Builtins, functions, and assignments run in-shell ONLY when alone, simple, without prefix assignments, and in foreground.
+  if (n == 1 && stages[0].kind == StageKind::Simple &&
       stages[0].prefixAssigns.empty() && !isBackground)
   {
     bool pureAssign = allPreExpansionAssignments(stages[0].args, stages[0].assignFlags);
-    bool isParentBuiltin = !stages[0].args.empty() && (pureAssign || isBuiltin(stages[0].args[0]));
+    bool isFuncCall = !stages[0].args.empty() && !pureAssign && !isBuiltin(stages[0].args[0]) &&
+                      ctx.functions.contains(stages[0].args[0]);
+    bool isParentBuiltin = !stages[0].args.empty() && (pureAssign || isBuiltin(stages[0].args[0]) || isFuncCall);
     if (stages[0].args.empty() && stages[0].redirects.empty())
     {
       return hasCmdSubStatus ? cmdSubStatus : state.lastStatus;
@@ -2796,7 +3290,14 @@ int executePipelineItem(
         }
       }
 
-      runShellBuiltin(stages[0].args, stages[0].assignFlags, ctx, std::cout, std::cerr, true);
+      if (isFuncCall)
+      {
+        invokeShellFunction(stages[0].args[0], stages[0].args);
+      }
+      else
+      {
+        runShellBuiltin(stages[0].args, stages[0].assignFlags, ctx, std::cout, std::cerr, true);
+      }
       std::cout.flush();
       std::cerr.flush();
 
@@ -2845,7 +3346,7 @@ int executePipelineItem(
 
   for (size_t i = 0; i < n; ++i)
   {
-    if (stages[i].isSubshell || stages[i].isBraceGroup)
+    if (stages[i].kind != StageKind::Simple)
     {
       continue;
     }
@@ -2860,6 +3361,7 @@ int executePipelineItem(
     if (!stages[i].args.empty() &&
         !isBuiltin(stages[i].args[0]) &&
         !allPreExpansionAssignments(stages[i].args, stages[i].assignFlags) &&
+        !ctx.functions.contains(stages[i].args[0]) &&
         !stages[i].hasPathPrefix)
     {
       stages[i].resolvedExec = resolveCommandCached(stages[i].args[0], ctx);
@@ -2934,11 +3436,10 @@ int executePipelineItem(
         _exit(1);
       }
 
-      if (stages[i].isSubshell || stages[i].isBraceGroup)
+      if (stages[i].kind != StageKind::Simple)
       {
         state.shouldExit = false;
-        size_t innerCursor = stages[i].innerHereDocStart;
-        int rc = executeRawTokens(stages[i].innerTokens, allHereDocs, innerCursor, ctx);
+        int rc = runCompoundStage(stages[i]);
         std::cout.flush();
         std::cerr.flush();
         _exit(state.shouldExit ? state.exitCode : rc);
@@ -2966,6 +3467,15 @@ int executePipelineItem(
         std::cout.flush();
         std::cerr.flush();
         _exit(state.shouldExit ? state.exitCode : state.lastStatus);
+      }
+
+      if (ctx.functions.contains(args[0]))
+      {
+        state.shouldExit = false;
+        int rc = invokeShellFunction(args[0], args);
+        std::cout.flush();
+        std::cerr.flush();
+        _exit(state.shouldExit ? state.exitCode : rc);
       }
 
       std::string executable = stages[i].hasPathPrefix
@@ -3034,7 +3544,7 @@ int executeRawTokens(
 {
   ShellState &state = ctx.state;
 
-  // Split rawTokens on top-level '&' (parenDepth == 0 && braceDepth == 0).
+  // Split rawTokens on top-level '&' (CompoundDepth::isZero()).
   struct BgSegment
   {
     std::vector<RawToken> tokens;
@@ -3042,13 +3552,12 @@ int executeRawTokens(
   };
   std::vector<BgSegment> segments;
   std::vector<RawToken> curSeg;
-  int parenDepth = 0;
-  int braceDepth = 0;
+  cf_detail::CompoundDepth depth;
   bool atCmdStart = true;
 
   for (const RawToken &rt : rawTokens)
   {
-    if (rt.kind == TokenKind::Background && parenDepth == 0 && braceDepth == 0)
+    if (rt.kind == TokenKind::Background && depth.isZero())
     {
       if (curSeg.empty())
       {
@@ -3062,48 +3571,23 @@ int executeRawTokens(
       continue;
     }
 
-    if (rt.kind == TokenKind::LParen)
+    if (rt.kind == TokenKind::RParen && depth.paren == 0 && depth.caseCnt == 0)
     {
-      ++parenDepth;
-      atCmdStart = true;
+      std::cerr << "syntax error near unexpected token `)'\n";
+      state.lastStatus = 2;
+      return 2;
     }
-    else if (rt.kind == TokenKind::RParen)
-    {
-      if (parenDepth == 0)
-      {
-        std::cerr << "syntax error near unexpected token `)'\n";
-        state.lastStatus = 2;
-        return 2;
-      }
-      --parenDepth;
-      atCmdStart = false;
-    }
-    else if (rt.kind == TokenKind::Word && rt.raw == "{" && atCmdStart)
-    {
-      ++braceDepth;
-      atCmdStart = true;
-    }
-    else if (rt.kind == TokenKind::Word && rt.raw == "}" && braceDepth > 0)
-    {
-      --braceDepth;
-      atCmdStart = false;
-    }
-    else
-    {
-      atCmdStart = (rt.kind == TokenKind::Pipe || rt.kind == TokenKind::And ||
-                    rt.kind == TokenKind::Or || rt.kind == TokenKind::Semi ||
-                    rt.kind == TokenKind::Background);
-    }
-
+    depth.update(rt, atCmdStart);
+    atCmdStart = cf_detail::isNextCmdStartAfter(rt);
     curSeg.push_back(rt);
   }
-  if (parenDepth > 0)
+  if (depth.paren > 0)
   {
     std::cerr << "syntax error: unclosed `('\n";
     state.lastStatus = 2;
     return 2;
   }
-  if (braceDepth > 0)
+  if (depth.brace > 0)
   {
     std::cerr << "syntax error: unclosed `{'\n";
     state.lastStatus = 2;
@@ -3124,14 +3608,13 @@ int executeRawTokens(
     };
     std::vector<ListSlice> slices;
     size_t curBegin = 0;
-    int sParenDepth = 0;
-    int sBraceDepth = 0;
+    cf_detail::CompoundDepth sDepth;
     bool sAtCmdStart = true;
 
     for (size_t i = 0; i < seg.tokens.size(); ++i)
     {
       const RawToken &rt = seg.tokens[i];
-      if (isListConnector(rt.kind) && sParenDepth == 0 && sBraceDepth == 0)
+      if (isListConnector(rt.kind) && sDepth.isZero())
       {
         if (i == curBegin)
         {
@@ -3145,32 +3628,8 @@ int executeRawTokens(
         continue;
       }
 
-      if (rt.kind == TokenKind::LParen)
-      {
-        ++sParenDepth;
-        sAtCmdStart = true;
-      }
-      else if (rt.kind == TokenKind::RParen)
-      {
-        if (sParenDepth > 0)
-          --sParenDepth;
-        sAtCmdStart = false;
-      }
-      else if (rt.kind == TokenKind::Word && rt.raw == "{" && sAtCmdStart)
-      {
-        ++sBraceDepth;
-        sAtCmdStart = true;
-      }
-      else if (rt.kind == TokenKind::Word && rt.raw == "}" && sBraceDepth > 0)
-      {
-        --sBraceDepth;
-        sAtCmdStart = false;
-      }
-      else
-      {
-        sAtCmdStart = (rt.kind == TokenKind::Pipe || rt.kind == TokenKind::And ||
-                       rt.kind == TokenKind::Or || rt.kind == TokenKind::Semi);
-      }
+      sDepth.update(rt, sAtCmdStart);
+      sAtCmdStart = cf_detail::isNextCmdStartAfter(rt);
     }
 
     if (curBegin < seg.tokens.size())
@@ -3199,7 +3658,7 @@ int executeRawTokens(
       {
         state.lastStatus = executePipelineItem(
             itemRaw, allHereDocs, hereDocCursor, ctx, seg.isBackground);
-        if (state.shouldExit)
+        if (state.shouldExit || ctx.returning || ctx.breakCount > 0 || ctx.continueCount > 0)
         {
           break;
         }
@@ -3212,28 +3671,13 @@ int executeRawTokens(
       prev = slice.nextConnector;
     }
 
-    if (state.shouldExit)
+    if (state.shouldExit || ctx.returning || ctx.breakCount > 0 || ctx.continueCount > 0)
     {
       break;
     }
   }
 
-  int finalCode = state.shouldExit ? state.exitCode : state.lastStatus;
-  if (auto it = ctx.traps.find(0); it != ctx.traps.end())
-  {
-    std::string exitTrapCmd = std::move(it->second);
-    ctx.traps.erase(it);
-    if (!exitTrapCmd.empty())
-    {
-      state.shouldExit = false;
-      executeCommandString(exitTrapCmd, ctx, nullptr);
-      if (state.shouldExit)
-      {
-        finalCode = state.exitCode;
-      }
-    }
-  }
-  return finalCode;
+  return state.shouldExit ? state.exitCode : state.lastStatus;
 }
 
 int executeCommandString(
@@ -3243,7 +3687,7 @@ int executeCommandString(
 {
   ShellState &state = ctx.state;
   std::string lexErr;
-  auto rawTokens = rawTokenize(input, lexErr);
+  auto rawTokens = tokenizeScript(input, lexErr);
   if (!lexErr.empty())
   {
     std::cerr << lexErr << '\n';
@@ -3358,7 +3802,7 @@ int main(int argc, char **argv)
   }
   RuntimeContext ctx{
       state, vars, exportedVars, history, jobs, isInteractive, shellPgid, {}, std::move(initialPath), {},
-      std::move(shellName), std::move(positionalArgs), shellPid, {}};
+      std::move(shellName), std::move(positionalArgs), shellPid, {}, false, {}, {}, 0, 0, 0, 0, false, 0};
 
   while (!state.shouldExit)
   {
@@ -3368,20 +3812,54 @@ int main(int argc, char **argv)
     std::cout.flush();
     std::cerr.flush();
 
-    std::string line;
-    if (!std::getline(std::cin, line))
+    std::string lineBuffer;
+    bool eofIncomplete = false;
+    while (true)
+    {
+      std::string nextLine;
+      if (!std::getline(std::cin, nextLine))
+      {
+        if (!lineBuffer.empty())
+        {
+          std::cerr << "syntax error: unexpected end of file\n";
+          state.lastStatus = 2;
+          eofIncomplete = true;
+        }
+        break;
+      }
+      if (!lineBuffer.empty())
+      {
+        lineBuffer += '\n';
+      }
+      lineBuffer += nextLine;
+      if (lineBuffer.empty() || isCompoundBlockComplete(lineBuffer))
+      {
+        break;
+      }
+      if (isInteractive)
+      {
+        std::cout << "> ";
+        std::cout.flush();
+      }
+    }
+
+    if (eofIncomplete)
+    {
+      break;
+    }
+    if (lineBuffer.empty() && std::cin.eof())
     {
       break;
     }
 
-    auto histRes = expandHistory(line, history.entries());
+    auto histRes = expandHistory(lineBuffer, history.entries());
     if (!histRes.ok)
     {
       std::cerr << histRes.error << '\n';
       state.lastStatus = 1;
       continue;
     }
-    if (histRes.expanded != line)
+    if (histRes.expanded != lineBuffer)
     {
       std::cout << histRes.expanded << '\n';
     }

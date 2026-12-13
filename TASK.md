@@ -317,3 +317,21 @@
 - Update `src/shell_capstone.hpp` (`rawTokenize` & `expandWordToWords`) to handle `$((...))` and unquoted leading `~` / `~/...` tilde expansion.
 - Wire arithmetic, brace expansion, special/positional parameters (`$$`, `$#`, `$@`, `$*`, `$0`, `$1`..`$9`, `${N}`, `shift`), and built-ins (`true`, `false`, `test` / `[ ... ]`, `read [-r] [-p prompt] [var...]`, `trap`, `kill`, `wait`) into `src/main.cpp`.
 - Build and verify with unit tests and WSL end-to-end tests.
+
+---
+
+## Stage: Feature 7 — Control Flow (`if`/`while`/`until`/`for`/`case`) and Shell Functions
+**Status:** Implemented & Verified
+
+### Requirements
+- Add standalone `src/control_flow.hpp` (no POSIX headers, compiles cleanly with `-std=c++23 -Wall -Wextra -Werror`) providing:
+  - `tokenizeScript(std::string_view script, std::string &err)`: multiline tokenization converting unquoted `\n` (and `#` comments to EOL) into `TokenKind::Semi` while respecting quotes, escapes, `$(...)`, `` `...` ``, `$((...))`, and `\<newline>` line continuation.
+  - `isCompoundBlockComplete(std::string_view script)`: tracks balanced `if`/`fi`, `while`/`until`/`for`..`done`, `case`..`esac`, `{`..`}`, `(`..`)`, unclosed quotes, and trailing `\` so multiline blocks accumulate cleanly before execution.
+  - Compound block parsers over `std::vector<RawToken>` for:
+    - `if cond; then body [elif cond; then body]... [else body] fi`
+    - `while cond; do body done` and `until cond; do body done`
+    - `for var [in words...]; do body done` (with `break [n]` and `continue [n]`)
+    - `case word in pat[|pat]...) body ;; ... esac` (glob pattern matching via `matchComponent`!)
+    - Function definitions (`fname() body` and `function fname body`)
+- Wire control-flow execution, multiline accumulation, functions, `local VAR[=val]`, `return [n]`, `break [n]`, and `continue [n]` into `src/main.cpp`.
+- Build and verify end-to-end in WSL.

@@ -360,3 +360,19 @@
 - Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
 - Ran end-to-end `./build/shell` tests in WSL for `$((...))` + div-by-0, `{a,b}_{01..03}`, `~`, `test`/`[`, `read <<EOF`, `wait`, `trap EXIT`, `$#`/`$1`/`"$@"`/`shift` — all passed.
 - All 17 header test suites compiled and passed with `g++ -std=c++23 -Wall -Wextra -Werror`.
+
+---
+
+## 2026-12-13 — Feature 7: Control Flow (`if`/`while`/`until`/`for`/`case`) and Shell Functions
+
+### Changes Made
+- **[src/control_flow.hpp](file:///d:/codecrafters-shell-cpp/src/control_flow.hpp)**: Added `tokenizeScript()`, `isCompoundBlockComplete()`, `parseIfBlock()`, `parseWhileUntilBlock()`, `parseForBlock()`, `parseCaseBlock()`, and `parseFunctionDef()`.
+- **[src/main.cpp](file:///d:/codecrafters-shell-cpp/src/main.cpp)**:
+  - Wired multiline compound accumulation (`isCompoundBlockComplete`) in `main()` and `source`/`.` plus `tokenizeScript()` in `executeCommandString()`.
+  - Added compound-depth tracking in `executeRawTokens()` and `executePipelineItem()` (allowing `RParen` inside `case` arms), and implemented `if`/`elif`/`else`/`fi`, `while`/`until`, `for`/`in` (and `$@`), `case`/`esac` (testing all `|` alternatives), function definitions/calls with `local` variable scoping, `return`, `break`, and `continue`.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**: Added and completed Feature 7 requirements.
+
+### Verification
+- Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
+- Ran end-to-end `./build/shell` tests in WSL for `if`/`elif`/`else`/`fi`, `while`/`continue`, `for`/`break`, `case` with `*.cpp|*.h)` / `.*)` / `*)`, functions with `local` + `return 42`, and `for ... | wc -l` — all passed.
+- All 18 header test suites compiled and passed with `g++ -std=c++23 -Wall -Wextra -Werror`.
