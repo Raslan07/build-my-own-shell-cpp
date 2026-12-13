@@ -324,3 +324,21 @@
 ### Verification
 - Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
 - Ran end-to-end `./build/shell` tests in WSL for `hash`, `hash -r`, globbing (`echo src/*.hpp | wc -w` -> `15`, `missing_*.xyz`), small & 6000-byte heredocs, and `&&`/`||` command lists — all passed.
+
+---
+
+## 2026-12-13 — Feature 5: Subshells, Command Groups, `alias`, `source`, `eval`, and `exec`
+
+### Changes Made
+- **[src/pipeline.hpp](file:///d:/codecrafters-shell-cpp/src/pipeline.hpp)**: Added `TokenKind::LParen` and `TokenKind::RParen`.
+- **[src/shell_capstone.hpp](file:///d:/codecrafters-shell-cpp/src/shell_capstone.hpp)**: Updated `isCapstoneOpStart()` and `rawTokenize()` to emit `LParen`/`RParen` outside quotes and outside `$(...)`.
+- **[src/main.cpp](file:///d:/codecrafters-shell-cpp/src/main.cpp)**:
+  - Refactored `executeCommandString()` / `executeRawTokens()` to split `;`, `&`, `&&`, `||`, and `|` only at `parenDepth == 0 && braceDepth == 0`.
+  - Implemented `( ... )` subshells (always forked, isolated cwd/vars, trailing redirections) and `{ ...; }` command groups (in-shell with saved/restored fds when alone, forked in pipelines).
+  - Added `alias` / `unalias` with cycle-guarded `expandAliasesInStage()`, `source` / `.`, `eval`, and `exec` (permanent redirections or process replacement).
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**: Added and completed Feature 5 requirements.
+
+### Verification
+- Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
+- Ran end-to-end `./build/shell` tests in WSL for `( cd /tmp; ... )` isolation, `( ... ) | wc -l`, `{ ...; } > file`, `{ G_VAR=...; }` in-shell mutation, `alias`/`unalias`, `source`, `eval`, and `exec` redirection + command replacement — all passed.
+- All 15 header test suites compiled and passed with `g++ -std=c++23 -Wall -Wextra -Werror`.

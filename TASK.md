@@ -293,3 +293,15 @@
 - Eliminate the `std::to_string` / `std::stoul` index-string roundtrip when splitting `rawTokens` into command list items in `executeCommandString`.
 - Remove `std::unitbuf` from `std::cout` / `std::cerr` and flush explicitly before prompts, `fork()`, and `_exit()`.
 - Build and verify end-to-end in WSL (`hash`, `hash -r`, globbing, small/large heredocs, and regressions).
+
+---
+
+## Stage: Feature 5 — Subshells, Command Groups, `alias`, `source`, `eval`, and `exec`
+**Status:** Implemented & Verified
+
+### Requirements
+- Add `TokenKind::LParen` (`(`) and `TokenKind::RParen` (`)`) to `src/pipeline.hpp` and `rawTokenize()` (`src/shell_capstone.hpp`), keeping `$(...)` intact.
+- Support `( ... )` subshells in `src/main.cpp` (forked execution with isolated cwd/variables, optional trailing redirections, and pipeline participation like `( echo a; echo b ) | wc -l`).
+- Support `{ ...; }` command groups in `src/main.cpp` (executed in the current shell with saved/restored fds when redirected alone, or forked when inside a pipeline).
+- Add built-ins `alias` / `unalias` (with recursive/cycle-guarded command-word alias expansion), `source` / `.` (executing script files in-shell), `eval` (re-evaluating joined arguments), and `exec` (replacing the shell or permanently applying redirections when no command is given).
+- Build and verify end-to-end in WSL.

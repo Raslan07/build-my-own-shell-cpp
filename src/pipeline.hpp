@@ -19,7 +19,9 @@ enum class TokenKind
   HereDocStrip,
   DupOut,
   DupIn,
-  IoNumber
+  IoNumber,
+  LParen,
+  RParen
 };
 
 struct Token

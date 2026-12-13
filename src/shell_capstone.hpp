@@ -41,7 +41,7 @@ struct CapstoneResult
 
 inline bool isCapstoneOpStart(char c)
 {
-  return c == '|' || c == '&' || c == ';' || c == '<' || c == '>';
+  return c == '|' || c == '&' || c == ';' || c == '<' || c == '>' || c == '(' || c == ')';
 }
 
 inline bool isAllDigits(std::string_view s)
@@ -155,6 +155,8 @@ inline std::vector<RawToken> rawTokenize(std::string_view line, std::string &err
       else if (op == '&') tokens.push_back({TokenKind::Background, "&"});
       else if (op == '<') tokens.push_back({TokenKind::RedirectIn, "<"});
       else if (op == '>') tokens.push_back({TokenKind::RedirectOut, ">"});
+      else if (op == '(') tokens.push_back({TokenKind::LParen, "("});
+      else if (op == ')') tokens.push_back({TokenKind::RParen, ")"});
       continue;
     }
 
