@@ -250,3 +250,18 @@
 - Implement real POSIX `runPosixCommandSubstitution()` in `src/main.cpp` using `pipe()`, `fork()`, `dup2(writeEnd, STDOUT_FILENO)`, recursive `executeLine()`, `read()` loop, and `waitpid()`, stripping all trailing `\n` characters.
 - Support `$(...)` and `` `...` `` in unquoted heredoc bodies (`expandHereDocBody()`) as well.
 - Build and verify end-to-end in WSL (`cmake --build ./build` + `./build/shell` tests).
+
+---
+
+## Stage: Feature 2 — `export`, `env`, and Per-Command Prefix Assignments
+**Status:** Implemented & Verified
+
+### Requirements
+- Track `exportedVars` (`std::unordered_set<std::string>`) initialized from `environ` (plus `HOME`, `PWD`, `OLDPWD`).
+- Add `export` built-in (`builtinSet()`):
+  - `export` / `export -p`: list exported variables sorted (`export NAME="VALUE"`).
+  - `export NAME` / `export NAME=value`: mark `NAME` exported (and assign if `=value` given), syncing to process environment via `setenv`.
+  - `export -n NAME`: unexport `NAME` (`unsetenv`).
+- Sync standalone `NAME=value` assignments via `setenv` whenever `NAME` is already exported; `unset` removes from both `vars` and `exportedVars` and calls `unsetenv`.
+- Strip leading pre-expansion `NAME=value` prefix assignments before a command (`FOO=bar cmd args...`), applying them temporarily to the child's environment (`setenv` after `fork` or scoped env for in-shell builtins) without leaking into the parent shell.
+- Build and verify end-to-end in WSL (`export`, `unset`, `env`, `FOO=bar env`, `FOO=bar` isolation).

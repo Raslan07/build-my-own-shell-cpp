@@ -274,3 +274,18 @@
 - Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
 - Ran end-to-end `./build/shell` tests in WSL for `$(echo hi)`, nested `$(echo $(printf "a\nb\n\n"))`, piped `$(echo a | wc -c)`, backticks `` `echo backtick` ``, `X=$(false); echo $?`, and `$(echo hd)` inside a heredoc — all matched expected output.
 - All 15 header test suites compiled and passed with `g++ -std=c++23 -Wall -Wextra -Werror`.
+
+---
+
+## 2026-12-13 — Feature 2: `export`, `env`, and Per-Command Prefix Assignments
+
+### Changes Made
+- **[src/main.cpp](file:///d:/codecrafters-shell-cpp/src/main.cpp)**:
+  - Added `"export"` to `builtinSet()` and initialized `exportedVars` from `environ` plus `HOME` and `PWD`.
+  - Updated `runShellBuiltin()` so standalone assignments sync exported variables via `setenv`, `unset` removes from `vars`, `exportedVars`, and `unsetenv`, `export` supports listing (`export` / `-p`), `-n` unexporting, and identifier validation, and `cd` marks `OLDPWD` exported.
+  - Updated `executePipelineItem()` to extract leading pre-expansion `NAME=value` prefix assignments (`FOO=bar cmd`), isolate commands with prefix assignments into forked children, and apply `setenv` (plus child `pathEnv` refresh for `PATH=...`) inside the child without leaking to the parent shell.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**: Added and completed Feature 2 requirements.
+
+### Verification
+- Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
+- Ran end-to-end `./build/shell` tests in WSL for unexported vs `export` variables, updating exported vars, `export -n`, `PREF=scoped /usr/bin/env` isolation, invalid `export 1BAD=x` status `1`, `unset`, plus all Part 1 command-substitution regressions — all passed.

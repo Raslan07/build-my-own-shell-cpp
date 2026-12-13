@@ -33,7 +33,7 @@ namespace
 const std::unordered_set<std::string> &builtinSet()
 {
   static const std::unordered_set<std::string> kBuiltins = {
-      "echo", "exit", "type", "pwd", "cd", "unset", "history"};
+      "echo", "exit", "type", "pwd", "cd", "unset", "history", "export"};
   return kBuiltins;
 }
 
@@ -382,6 +382,7 @@ bool runShellBuiltin(
     const std::vector<bool> &assignFlags,
     ShellState &state,
     VarTable &vars,
+    std::unordered_set<std::string> &exportedVars,
     HistoryList &history,
     std::ostream &out,
     std::ostream &err,
@@ -401,7 +402,7 @@ bool runShellBuiltin(
       if (isAssignmentWord(a, varName, rhs))
       {
         vars[varName] = std::string(rhs);
-        if (inParentShell && (varName == "PATH" || varName == "HOME" || varName == "PWD" || varName == "OLDPWD"))
+        if (inParentShell && exportedVars.contains(varName))
         {
           setenv(varName.c_str(), vars[varName].c_str(), 1);
         }
@@ -418,12 +419,101 @@ bool runShellBuiltin(
     for (size_t i = 1; i < args.size(); ++i)
     {
       vars.erase(args[i]);
+      exportedVars.erase(args[i]);
       if (inParentShell)
       {
         unsetenv(args[i].c_str());
       }
     }
     state.lastStatus = 0;
+    return true;
+  }
+
+  if (cmd == "export")
+  {
+    if (args.size() == 1 || (args.size() == 2 && args[1] == "-p"))
+    {
+      std::vector<std::string> names(exportedVars.begin(), exportedVars.end());
+      std::sort(names.begin(), names.end());
+      for (const std::string &name : names)
+      {
+        auto it = vars.find(name);
+        if (it == vars.end())
+        {
+          out << "export " << name << '\n';
+        }
+        else
+        {
+          out << "export " << name << "=\"";
+          for (char c : it->second)
+          {
+            if (c == '"' || c == '\\' || c == '$')
+            {
+              out << '\\';
+            }
+            out << c;
+          }
+          out << "\"\n";
+        }
+      }
+      state.lastStatus = 0;
+      return true;
+    }
+
+    int status = 0;
+    if (args[1] == "-n")
+    {
+      for (size_t i = 2; i < args.size(); ++i)
+      {
+        if (readVarNameLen(args[i]) == args[i].size())
+        {
+          exportedVars.erase(args[i]);
+          if (inParentShell)
+          {
+            unsetenv(args[i].c_str());
+          }
+        }
+        else
+        {
+          err << "export: " << args[i] << ": not a valid identifier\n";
+          status = 1;
+        }
+      }
+      state.lastStatus = status;
+      return true;
+    }
+
+    for (size_t i = 1; i < args.size(); ++i)
+    {
+      std::string name;
+      std::string_view rhs;
+      if (isAssignmentWord(args[i], name, rhs))
+      {
+        vars[name] = std::string(rhs);
+        exportedVars.insert(name);
+        if (inParentShell)
+        {
+          setenv(name.c_str(), vars[name].c_str(), 1);
+        }
+      }
+      else if (readVarNameLen(args[i]) == args[i].size())
+      {
+        exportedVars.insert(args[i]);
+        if (inParentShell)
+        {
+          if (auto it = vars.find(args[i]); it != vars.end())
+          {
+            setenv(args[i].c_str(), it->second.c_str(), 1);
+          }
+        }
+      }
+      else
+      {
+        err << "export: " << args[i] << ": not a valid identifier\n";
+        status = 1;
+      }
+    }
+    state.lastStatus = status;
     return true;
   }
 
@@ -502,6 +592,7 @@ bool runShellBuiltin(
       if (state.oldpwd.has_value())
       {
         vars["OLDPWD"] = *state.oldpwd;
+        exportedVars.insert("OLDPWD");
       }
       if (inParentShell)
       {
@@ -656,6 +747,7 @@ int executeCommandString(
     std::string_view input,
     ShellState &state,
     VarTable &vars,
+    std::unordered_set<std::string> &exportedVars,
     HistoryList &history,
     std::istream *heredocStream);
 
@@ -663,6 +755,7 @@ std::string runPosixCommandSubstitution(
     std::string_view innerCmd,
     ShellState &state,
     VarTable &vars,
+    std::unordered_set<std::string> &exportedVars,
     HistoryList &history,
     int &cmdSubStatus,
     bool &hasCmdSubStatus)
@@ -694,7 +787,7 @@ std::string runPosixCommandSubstitution(
     close(p[1]);
 
     state.shouldExit = false;
-    int rc = executeCommandString(innerCmd, state, vars, history, nullptr);
+    int rc = executeCommandString(innerCmd, state, vars, exportedVars, history, nullptr);
     std::cout.flush();
     std::cerr.flush();
     _exit(state.shouldExit ? state.exitCode : rc);
@@ -748,12 +841,13 @@ int executePipelineItem(
     size_t &hereDocCursor,
     ShellState &state,
     VarTable &vars,
+    std::unordered_set<std::string> &exportedVars,
     HistoryList &history)
 {
   int cmdSubStatus = 0;
   bool hasCmdSubStatus = false;
   CommandRunner cmdRunner = [&](std::string_view inner) {
-    return runPosixCommandSubstitution(inner, state, vars, history, cmdSubStatus, hasCmdSubStatus);
+    return runPosixCommandSubstitution(inner, state, vars, exportedVars, history, cmdSubStatus, hasCmdSubStatus);
   };
 
   std::vector<Token> tokens;
@@ -868,15 +962,43 @@ int executePipelineItem(
     stageAssignFlags.push_back(std::move(argAssigns));
   }
 
-  // Builtins and assignments run in-shell ONLY when alone and without redirections.
-  if (n == 1 && stages[0].redirects.empty())
+  std::vector<std::vector<std::pair<std::string, std::string>>> stagePrefixAssigns(n);
+  for (size_t i = 0; i < n; ++i)
+  {
+    if (!allPreExpansionAssignments(stages[i].args, stageAssignFlags[i]))
+    {
+      size_t prefixCount = 0;
+      while (prefixCount < stages[i].args.size() && stageAssignFlags[i][prefixCount])
+      {
+        std::string varName;
+        std::string_view rhs;
+        if (isAssignmentWord(stages[i].args[prefixCount], varName, rhs))
+        {
+          stagePrefixAssigns[i].emplace_back(std::move(varName), std::string(rhs));
+        }
+        ++prefixCount;
+      }
+      if (prefixCount > 0)
+      {
+        stages[i].args.erase(
+            stages[i].args.begin(),
+            stages[i].args.begin() + static_cast<std::vector<std::string>::difference_type>(prefixCount));
+        stageAssignFlags[i].erase(
+            stageAssignFlags[i].begin(),
+            stageAssignFlags[i].begin() + static_cast<std::vector<bool>::difference_type>(prefixCount));
+      }
+    }
+  }
+
+  // Builtins and assignments run in-shell ONLY when alone, without redirections, and without prefix assignments.
+  if (n == 1 && stages[0].redirects.empty() && stagePrefixAssigns[0].empty())
   {
     if (stages[0].args.empty())
     {
       return hasCmdSubStatus ? cmdSubStatus : state.lastStatus;
     }
     bool pureAssign = allPreExpansionAssignments(stages[0].args, stageAssignFlags[0]);
-    if (runShellBuiltin(stages[0].args, stageAssignFlags[0], state, vars, history, std::cout, std::cerr, true))
+    if (runShellBuiltin(stages[0].args, stageAssignFlags[0], state, vars, exportedVars, history, std::cout, std::cerr, true))
     {
       if (pureAssign && hasCmdSubStatus)
       {
@@ -957,13 +1079,24 @@ int executePipelineItem(
         _exit(1);
       }
 
+      for (const auto &[k, v] : stagePrefixAssigns[i])
+      {
+        setenv(k.c_str(), v.c_str(), 1);
+        vars[k] = v;
+        exportedVars.insert(k);
+        if (k == "PATH")
+        {
+          pathEnv = v;
+        }
+      }
+
       const auto &args = stages[i].args;
       if (args.empty())
       {
         _exit(0);
       }
 
-      if (runShellBuiltin(args, stageAssignFlags[i], state, vars, history, std::cout, std::cerr, false))
+      if (runShellBuiltin(args, stageAssignFlags[i], state, vars, exportedVars, history, std::cout, std::cerr, false))
       {
         std::cout.flush();
         std::cerr.flush();
@@ -1023,6 +1156,7 @@ int executeCommandString(
     std::string_view input,
     ShellState &state,
     VarTable &vars,
+    std::unordered_set<std::string> &exportedVars,
     HistoryList &history,
     std::istream *heredocStream)
 {
@@ -1106,7 +1240,7 @@ int executeCommandString(
     if (shouldRun)
     {
       state.lastStatus = executePipelineItem(
-          itemRaw, hdRes.heredocs, hereDocCursor, state, vars, history);
+          itemRaw, hdRes.heredocs, hereDocCursor, state, vars, exportedVars, history);
       if (state.shouldExit)
       {
         break;
@@ -1143,6 +1277,7 @@ int main()
   };
 
   VarTable vars;
+  std::unordered_set<std::string> exportedVars;
   if (environ != nullptr)
   {
     for (char **env = environ; *env != nullptr; ++env)
@@ -1151,12 +1286,16 @@ int main()
       size_t eq = entry.find('=');
       if (eq != std::string_view::npos && eq > 0)
       {
-        vars[std::string(entry.substr(0, eq))] = std::string(entry.substr(eq + 1));
+        std::string key(entry.substr(0, eq));
+        vars[key] = std::string(entry.substr(eq + 1));
+        exportedVars.insert(std::move(key));
       }
     }
   }
   vars["HOME"] = state.home;
   vars["PWD"] = state.pwd;
+  exportedVars.insert("HOME");
+  exportedVars.insert("PWD");
 
   HistoryList history;
 
@@ -1183,7 +1322,7 @@ int main()
     }
     history.record(histRes.expanded);
 
-    executeCommandString(histRes.expanded, state, vars, history, &std::cin);
+    executeCommandString(histRes.expanded, state, vars, exportedVars, history, &std::cin);
   }
 
   return state.shouldExit ? state.exitCode : state.lastStatus;
