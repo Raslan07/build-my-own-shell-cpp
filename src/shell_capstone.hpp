@@ -1,6 +1,7 @@
 #pragma once
 
 #include "builtins.hpp"
+#include "cmdsub.hpp"
 #include "expand.hpp"
 #include "glob.hpp"
 #include "pipeline.hpp"
@@ -57,6 +58,54 @@ inline bool isAllDigits(std::string_view s)
     }
   }
   return true;
+}
+
+inline std::optional<size_t> findMatchingBacktick(std::string_view s, size_t openPos)
+{
+  for (size_t i = openPos + 1; i < s.size(); ++i)
+  {
+    if (s[i] == '\\' && i + 1 < s.size())
+    {
+      ++i;
+      continue;
+    }
+    if (s[i] == '`')
+    {
+      return i;
+    }
+  }
+  return std::nullopt;
+}
+
+inline std::string unescapeBacktickContent(std::string_view rawInner, bool inDouble)
+{
+  std::string inner;
+  inner.reserve(rawInner.size());
+  for (size_t i = 0; i < rawInner.size(); ++i)
+  {
+    if (rawInner[i] == '\\' && i + 1 < rawInner.size())
+    {
+      char next = rawInner[i + 1];
+      if (next == '$' || next == '`' || next == '\\' || (inDouble && next == '"'))
+      {
+        inner += next;
+        ++i;
+        continue;
+      }
+    }
+    inner += rawInner[i];
+  }
+  return inner;
+}
+
+inline std::string runCmdSub(std::string_view inner, const CommandRunner &cmdRunner)
+{
+  std::string val = cmdRunner ? cmdRunner(inner) : "";
+  while (!val.empty() && val.back() == '\n')
+  {
+    val.pop_back();
+  }
+  return val;
 }
 
 inline std::vector<RawToken> rawTokenize(std::string_view line, std::string &err)
@@ -124,13 +173,70 @@ inline std::vector<RawToken> rawTokenize(std::string_view line, std::string &err
       }
       if (inDouble)
       {
-        if (c == '\\' && i + 1 < line.size()) i += 2;
-        else { if (c == '"') inDouble = false; ++i; }
+        if (c == '\\' && i + 1 < line.size())
+        {
+          char next = line[i + 1];
+          if (next == '$' || next == '`' || next == '"' || next == '\\')
+          {
+            i += 2;
+          }
+          else
+          {
+            ++i;
+          }
+          continue;
+        }
+        if (c == '$' && i + 1 < line.size() && line[i + 1] == '(')
+        {
+          auto closePos = findMatchingParen(line, i + 1);
+          if (!closePos.has_value())
+          {
+            err = "unterminated command substitution";
+            return {};
+          }
+          i = *closePos + 1;
+          continue;
+        }
+        if (c == '`')
+        {
+          auto closePos = findMatchingBacktick(line, i);
+          if (!closePos.has_value())
+          {
+            err = "unterminated command substitution";
+            return {};
+          }
+          i = *closePos + 1;
+          continue;
+        }
+        if (c == '"') inDouble = false;
+        ++i;
         continue;
       }
       if (c == '\\' && i + 1 < line.size()) { i += 2; continue; }
       if (c == '\'') { inSingle = true; ++i; continue; }
       if (c == '"') { inDouble = true; ++i; continue; }
+      if (c == '$' && i + 1 < line.size() && line[i + 1] == '(')
+      {
+        auto closePos = findMatchingParen(line, i + 1);
+        if (!closePos.has_value())
+        {
+          err = "unterminated command substitution";
+          return {};
+        }
+        i = *closePos + 1;
+        continue;
+      }
+      if (c == '`')
+      {
+        auto closePos = findMatchingBacktick(line, i);
+        if (!closePos.has_value())
+        {
+          err = "unterminated command substitution";
+          return {};
+        }
+        i = *closePos + 1;
+        continue;
+      }
       if (c == ' ' || c == '\t' || isCapstoneOpStart(c)) break;
       ++i;
     }
@@ -200,7 +306,8 @@ inline bool expandWordToWords(
     int lastStatus,
     bool allowFieldSplit,
     std::vector<LexedWord> &outWords,
-    std::string &err)
+    std::string &err,
+    const CommandRunner &cmdRunner = nullptr)
 {
   std::vector<LexedWord> result;
   LexedWord cur;
@@ -215,6 +322,27 @@ inline bool expandWordToWords(
     }
     cur = LexedWord{};
     hasAny = false;
+  };
+
+  auto appendUnquotedVal = [&](std::string_view val) {
+    if (!allowFieldSplit)
+    {
+      appendUnquotedExpandedToWord(cur, val);
+      hasAny = true;
+      return;
+    }
+    for (char vc : val)
+    {
+      if (vc == ' ' || vc == '\t')
+      {
+        flushWord();
+      }
+      else
+      {
+        appendUnquotedExpandedToWord(cur, std::string_view(&vc, 1));
+        hasAny = true;
+      }
+    }
   };
 
   for (size_t i = 0; i < raw.size(); ++i)
@@ -251,6 +379,13 @@ inline bool expandWordToWords(
           val = std::to_string(lastStatus);
           ++i;
         }
+        else if (i + 1 < raw.size() && raw[i + 1] == '(')
+        {
+          auto closePos = findMatchingParen(raw, i + 1);
+          if (!closePos.has_value()) { err = "unterminated command substitution"; return false; }
+          val = runCmdSub(raw.substr(i + 2, *closePos - (i + 2)), cmdRunner);
+          i = *closePos;
+        }
         else if (i + 1 < raw.size() && raw[i + 1] == '{')
         {
           auto closePos = findMatchingBrace(raw, i + 1);
@@ -279,6 +414,18 @@ inline bool expandWordToWords(
         hasAny = true;
         continue;
       }
+      if (c == '`')
+      {
+        auto closePos = findMatchingBacktick(raw, i);
+        if (!closePos.has_value()) { err = "unterminated command substitution"; return false; }
+        std::string inner = unescapeBacktickContent(raw.substr(i + 1, *closePos - (i + 1)), true);
+        std::string val = runCmdSub(inner, cmdRunner);
+        appendLiteralToWord(cur, val);
+        cur.hadQuotes = true;
+        hasAny = true;
+        i = *closePos;
+        continue;
+      }
       appendLiteralToWord(cur, std::string_view(&c, 1));
       cur.hadQuotes = true;
       hasAny = true;
@@ -301,6 +448,13 @@ inline bool expandWordToWords(
       {
         val = std::to_string(lastStatus);
         ++i;
+      }
+      else if (i + 1 < raw.size() && raw[i + 1] == '(')
+      {
+        auto closePos = findMatchingParen(raw, i + 1);
+        if (!closePos.has_value()) { err = "unterminated command substitution"; return false; }
+        val = runCmdSub(raw.substr(i + 2, *closePos - (i + 2)), cmdRunner);
+        i = *closePos;
       }
       else if (i + 1 < raw.size() && raw[i + 1] == '{')
       {
@@ -326,25 +480,18 @@ inline bool expandWordToWords(
         }
       }
 
-      if (!allowFieldSplit)
-      {
-        appendUnquotedExpandedToWord(cur, val);
-        hasAny = true;
-        continue;
-      }
+      appendUnquotedVal(val);
+      continue;
+    }
 
-      for (char vc : val)
-      {
-        if (vc == ' ' || vc == '\t')
-        {
-          flushWord();
-        }
-        else
-        {
-          appendUnquotedExpandedToWord(cur, std::string_view(&vc, 1));
-          hasAny = true;
-        }
-      }
+    if (c == '`')
+    {
+      auto closePos = findMatchingBacktick(raw, i);
+      if (!closePos.has_value()) { err = "unterminated command substitution"; return false; }
+      std::string inner = unescapeBacktickContent(raw.substr(i + 1, *closePos - (i + 1)), false);
+      std::string val = runCmdSub(inner, cmdRunner);
+      appendUnquotedVal(val);
+      i = *closePos;
       continue;
     }
 

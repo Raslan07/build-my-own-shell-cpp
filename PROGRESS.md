@@ -255,3 +255,22 @@
 
 ### Verification
 - All 15 `src/*.hpp` header test suites compiled and passed with `g++ -std=c++23 -Wall -Wextra -Werror` (exit `0`).
+
+---
+
+## 2026-12-13 — Feature 1: Real POSIX Command Substitution (`$(...)` and `` `...` ``)
+
+### Changes Made
+- **[src/shell_capstone.hpp](file:///d:/codecrafters-shell-cpp/src/shell_capstone.hpp)**:
+  - Included `cmdsub.hpp`; added `findMatchingBacktick()`, `unescapeBacktickContent()`, and `runCmdSub()`.
+  - Updated `rawTokenize()` to preserve `$(...)` and `` `...` `` inside outer `Word` tokens (both unquoted and inside `"..."`) and report unterminated substitutions.
+  - Extended `expandWordToWords()` with an optional `CommandRunner` callback (`nullptr` default) supporting `$(...)` and `` `...` `` with trailing-newline stripping, quote preservation in `"..."`, and field splitting + globbing when unquoted.
+- **[src/main.cpp](file:///d:/codecrafters-shell-cpp/src/main.cpp)**:
+  - Extracted `executeCommandString()`, added `runPosixCommandSubstitution()` via `pipe()`, `fork()`, `dup2()`, `EINTR`-safe `read()`, and `waitpid()`, and wired `CommandRunner` into `expandWordToWords()` and `expandHereDocBody()`.
+  - Updated `$?` for pure assignment / empty command substitutions (`X=$(false)`).
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**: Added and completed Feature 1 requirements.
+
+### Verification
+- Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
+- Ran end-to-end `./build/shell` tests in WSL for `$(echo hi)`, nested `$(echo $(printf "a\nb\n\n"))`, piped `$(echo a | wc -c)`, backticks `` `echo backtick` ``, `X=$(false); echo $?`, and `$(echo hd)` inside a heredoc — all matched expected output.
+- All 15 header test suites compiled and passed with `g++ -std=c++23 -Wall -Wextra -Werror`.

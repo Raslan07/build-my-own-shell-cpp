@@ -271,7 +271,11 @@ std::pair<std::string, bool> unquoteHereDocDelimiter(std::string_view raw)
   return {delim, quoted};
 }
 
-std::string expandHereDocBody(std::string_view body, VarTable &vars, int lastStatus)
+std::string expandHereDocBody(
+    std::string_view body,
+    VarTable &vars,
+    int lastStatus,
+    const CommandRunner &cmdRunner)
 {
   std::string out;
   for (size_t i = 0; i < body.size(); ++i)
@@ -280,7 +284,7 @@ std::string expandHereDocBody(std::string_view body, VarTable &vars, int lastSta
     if (c == '\\' && i + 1 < body.size())
     {
       char next = body[i + 1];
-      if (next == '$' || next == '\\')
+      if (next == '$' || next == '\\' || next == '`')
       {
         out += next;
         ++i;
@@ -294,6 +298,21 @@ std::string expandHereDocBody(std::string_view body, VarTable &vars, int lastSta
         out += std::to_string(lastStatus);
         ++i;
         continue;
+      }
+      if (i + 1 < body.size() && body[i + 1] == '(')
+      {
+        auto closePos = findMatchingParen(body, i + 1);
+        if (closePos.has_value())
+        {
+          std::string val = cmdRunner ? cmdRunner(body.substr(i + 2, *closePos - (i + 2))) : "";
+          while (!val.empty() && val.back() == '\n')
+          {
+            val.pop_back();
+          }
+          out += val;
+          i = *closePos;
+          continue;
+        }
       }
       if (i + 1 < body.size() && body[i + 1] == '{')
       {
@@ -318,6 +337,22 @@ std::string expandHereDocBody(std::string_view body, VarTable &vars, int lastSta
           out += it->second;
         }
         i += nLen;
+        continue;
+      }
+    }
+    if (c == '`')
+    {
+      auto closePos = findMatchingBacktick(body, i);
+      if (closePos.has_value())
+      {
+        std::string inner = unescapeBacktickContent(body.substr(i + 1, *closePos - (i + 1)), false);
+        std::string val = cmdRunner ? cmdRunner(inner) : "";
+        while (!val.empty() && val.back() == '\n')
+        {
+          val.pop_back();
+        }
+        out += val;
+        i = *closePos;
         continue;
       }
     }
@@ -617,6 +652,96 @@ size_t countHereDocsInRaw(const std::vector<RawToken> &rawTokens)
   return count;
 }
 
+int executeCommandString(
+    std::string_view input,
+    ShellState &state,
+    VarTable &vars,
+    HistoryList &history,
+    std::istream *heredocStream);
+
+std::string runPosixCommandSubstitution(
+    std::string_view innerCmd,
+    ShellState &state,
+    VarTable &vars,
+    HistoryList &history,
+    int &cmdSubStatus,
+    bool &hasCmdSubStatus)
+{
+  int p[2];
+  if (pipe(p) < 0)
+  {
+    std::cerr << "pipe: " << std::strerror(errno) << '\n';
+    return "";
+  }
+
+  pid_t pid = fork();
+  if (pid < 0)
+  {
+    std::cerr << "fork: " << std::strerror(errno) << '\n';
+    close(p[0]);
+    close(p[1]);
+    return "";
+  }
+
+  if (pid == 0)
+  {
+    if (dup2(p[1], STDOUT_FILENO) < 0)
+    {
+      std::cerr << "dup2: " << std::strerror(errno) << '\n';
+      _exit(1);
+    }
+    close(p[0]);
+    close(p[1]);
+
+    state.shouldExit = false;
+    int rc = executeCommandString(innerCmd, state, vars, history, nullptr);
+    std::cout.flush();
+    std::cerr.flush();
+    _exit(state.shouldExit ? state.exitCode : rc);
+  }
+
+  close(p[1]);
+  std::string output;
+  char buf[4096];
+  while (true)
+  {
+    ssize_t n = read(p[0], buf, sizeof(buf));
+    if (n > 0)
+    {
+      output.append(buf, static_cast<size_t>(n));
+    }
+    else if (n == 0)
+    {
+      break;
+    }
+    else if (errno != EINTR)
+    {
+      break;
+    }
+  }
+  close(p[0]);
+
+  int status = 0;
+  if (waitpid(pid, &status, 0) >= 0)
+  {
+    if (WIFEXITED(status))
+    {
+      cmdSubStatus = WEXITSTATUS(status);
+    }
+    else if (WIFSIGNALED(status))
+    {
+      cmdSubStatus = 128 + WTERMSIG(status);
+    }
+    hasCmdSubStatus = true;
+  }
+
+  while (!output.empty() && output.back() == '\n')
+  {
+    output.pop_back();
+  }
+  return output;
+}
+
 int executePipelineItem(
     const std::vector<RawToken> &rawTokens,
     const std::vector<HereDocBody> &allHereDocs,
@@ -625,6 +750,12 @@ int executePipelineItem(
     VarTable &vars,
     HistoryList &history)
 {
+  int cmdSubStatus = 0;
+  bool hasCmdSubStatus = false;
+  CommandRunner cmdRunner = [&](std::string_view inner) {
+    return runPosixCommandSubstitution(inner, state, vars, history, cmdSubStatus, hasCmdSubStatus);
+  };
+
   std::vector<Token> tokens;
   std::vector<bool> tokenAssignFlags;
   bool nextIsRedirTarget = false;
@@ -645,7 +776,7 @@ int executePipelineItem(
 
     std::vector<LexedWord> expanded;
     std::string expErr;
-    if (!expandWordToWords(rt.raw, vars, state.lastStatus, !nextIsRedirTarget && !isAssign, expanded, expErr))
+    if (!expandWordToWords(rt.raw, vars, state.lastStatus, !nextIsRedirTarget && !isAssign, expanded, expErr, cmdRunner))
     {
       std::cerr << expErr << '\n';
       return 1;
@@ -728,7 +859,7 @@ int executePipelineItem(
         {
           const HereDocBody &hd = allHereDocs[hereDocCursor++];
           stageHereDocs[i].push_back(
-              hd.expand ? expandHereDocBody(hd.body, vars, state.lastStatus) : hd.body);
+              hd.expand ? expandHereDocBody(hd.body, vars, state.lastStatus, cmdRunner) : hd.body);
         }
       }
     }
@@ -740,8 +871,17 @@ int executePipelineItem(
   // Builtins and assignments run in-shell ONLY when alone and without redirections.
   if (n == 1 && stages[0].redirects.empty())
   {
+    if (stages[0].args.empty())
+    {
+      return hasCmdSubStatus ? cmdSubStatus : state.lastStatus;
+    }
+    bool pureAssign = allPreExpansionAssignments(stages[0].args, stageAssignFlags[0]);
     if (runShellBuiltin(stages[0].args, stageAssignFlags[0], state, vars, history, std::cout, std::cerr, true))
     {
+      if (pureAssign && hasCmdSubStatus)
+      {
+        state.lastStatus = cmdSubStatus;
+      }
       return state.lastStatus;
     }
   }
@@ -879,6 +1019,110 @@ int executePipelineItem(
   return lastExit;
 }
 
+int executeCommandString(
+    std::string_view input,
+    ShellState &state,
+    VarTable &vars,
+    HistoryList &history,
+    std::istream *heredocStream)
+{
+  std::string lexErr;
+  auto rawTokens = rawTokenize(input, lexErr);
+  if (!lexErr.empty())
+  {
+    std::cerr << lexErr << '\n';
+    state.lastStatus = 2;
+    return 2;
+  }
+  if (rawTokens.empty())
+  {
+    return state.lastStatus;
+  }
+
+  // Collect heredocs before executing command list items.
+  std::vector<Token> hdTokens;
+  hdTokens.reserve(rawTokens.size());
+  for (size_t i = 0; i < rawTokens.size(); ++i)
+  {
+    const RawToken &rt = rawTokens[i];
+    if ((rt.kind == TokenKind::HereDoc || rt.kind == TokenKind::HereDocStrip) &&
+        i + 1 < rawTokens.size() && rawTokens[i + 1].kind == TokenKind::Word)
+    {
+      hdTokens.push_back({rt.kind, rt.raw, false});
+      auto [delim, quoted] = unquoteHereDocDelimiter(rawTokens[i + 1].raw);
+      hdTokens.push_back({TokenKind::Word, std::move(delim), quoted});
+      ++i;
+    }
+    else
+    {
+      hdTokens.push_back({rt.kind, rt.raw, false});
+    }
+  }
+
+  std::istringstream emptyStream;
+  std::istream &hdIn = (heredocStream != nullptr) ? *heredocStream : emptyStream;
+  auto hdRes = collectHereDocs(hdTokens, hdIn);
+  if (!hdRes.ok)
+  {
+    std::cerr << hdRes.error << '\n';
+    state.lastStatus = 2;
+    return 2;
+  }
+
+  // Split rawTokens into command-list items using parseCommandList.
+  std::vector<Token> listTokens;
+  listTokens.reserve(rawTokens.size());
+  for (size_t i = 0; i < rawTokens.size(); ++i)
+  {
+    TokenKind k = isListConnector(rawTokens[i].kind) ? rawTokens[i].kind : TokenKind::Word;
+    listTokens.push_back({k, std::to_string(i), false});
+  }
+
+  auto listRes = parseCommandList(listTokens);
+  if (!listRes.ok)
+  {
+    std::cerr << listRes.error << '\n';
+    state.lastStatus = 2;
+    return 2;
+  }
+
+  size_t hereDocCursor = 0;
+  ListConnector prev = ListConnector::Semi;
+
+  for (const ListItem &item : listRes.items)
+  {
+    std::vector<RawToken> itemRaw;
+    itemRaw.reserve(item.words.size());
+    for (const std::string &idxStr : item.words)
+    {
+      size_t idx = std::stoul(idxStr);
+      itemRaw.push_back(rawTokens[idx]);
+    }
+
+    bool shouldRun = (prev == ListConnector::Semi) ||
+                     (prev == ListConnector::And && state.lastStatus == 0) ||
+                     (prev == ListConnector::Or && state.lastStatus != 0);
+
+    if (shouldRun)
+    {
+      state.lastStatus = executePipelineItem(
+          itemRaw, hdRes.heredocs, hereDocCursor, state, vars, history);
+      if (state.shouldExit)
+      {
+        break;
+      }
+    }
+    else
+    {
+      hereDocCursor += countHereDocsInRaw(itemRaw);
+    }
+
+    prev = item.nextConnector;
+  }
+
+  return state.shouldExit ? state.exitCode : state.lastStatus;
+}
+
 } // namespace
 
 int main()
@@ -939,97 +1183,7 @@ int main()
     }
     history.record(histRes.expanded);
 
-    std::string lexErr;
-    auto rawTokens = rawTokenize(histRes.expanded, lexErr);
-    if (!lexErr.empty())
-    {
-      std::cerr << lexErr << '\n';
-      state.lastStatus = 2;
-      continue;
-    }
-    if (rawTokens.empty())
-    {
-      continue;
-    }
-
-    // Collect heredocs from stdin before executing command list items.
-    std::vector<Token> hdTokens;
-    hdTokens.reserve(rawTokens.size());
-    for (size_t i = 0; i < rawTokens.size(); ++i)
-    {
-      const RawToken &rt = rawTokens[i];
-      if ((rt.kind == TokenKind::HereDoc || rt.kind == TokenKind::HereDocStrip) &&
-          i + 1 < rawTokens.size() && rawTokens[i + 1].kind == TokenKind::Word)
-      {
-        hdTokens.push_back({rt.kind, rt.raw, false});
-        auto [delim, quoted] = unquoteHereDocDelimiter(rawTokens[i + 1].raw);
-        hdTokens.push_back({TokenKind::Word, std::move(delim), quoted});
-        ++i;
-      }
-      else
-      {
-        hdTokens.push_back({rt.kind, rt.raw, false});
-      }
-    }
-
-    auto hdRes = collectHereDocs(hdTokens, std::cin);
-    if (!hdRes.ok)
-    {
-      std::cerr << hdRes.error << '\n';
-      state.lastStatus = 2;
-      continue;
-    }
-
-    // Split rawTokens into command-list items using parseCommandList.
-    std::vector<Token> listTokens;
-    listTokens.reserve(rawTokens.size());
-    for (size_t i = 0; i < rawTokens.size(); ++i)
-    {
-      TokenKind k = isListConnector(rawTokens[i].kind) ? rawTokens[i].kind : TokenKind::Word;
-      listTokens.push_back({k, std::to_string(i), false});
-    }
-
-    auto listRes = parseCommandList(listTokens);
-    if (!listRes.ok)
-    {
-      std::cerr << listRes.error << '\n';
-      state.lastStatus = 2;
-      continue;
-    }
-
-    size_t hereDocCursor = 0;
-    ListConnector prev = ListConnector::Semi;
-
-    for (const ListItem &item : listRes.items)
-    {
-      std::vector<RawToken> itemRaw;
-      itemRaw.reserve(item.words.size());
-      for (const std::string &idxStr : item.words)
-      {
-        size_t idx = std::stoul(idxStr);
-        itemRaw.push_back(rawTokens[idx]);
-      }
-
-      bool shouldRun = (prev == ListConnector::Semi) ||
-                       (prev == ListConnector::And && state.lastStatus == 0) ||
-                       (prev == ListConnector::Or && state.lastStatus != 0);
-
-      if (shouldRun)
-      {
-        state.lastStatus = executePipelineItem(
-            itemRaw, hdRes.heredocs, hereDocCursor, state, vars, history);
-        if (state.shouldExit)
-        {
-          break;
-        }
-      }
-      else
-      {
-        hereDocCursor += countHereDocsInRaw(itemRaw);
-      }
-
-      prev = item.nextConnector;
-    }
+    executeCommandString(histRes.expanded, state, vars, history, &std::cin);
   }
 
   return state.shouldExit ? state.exitCode : state.lastStatus;

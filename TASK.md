@@ -238,3 +238,15 @@
 - `jobs`: lists active jobs in `[id]<marker>  <state padded to 23> <cmd>[ &]` format (`Running` has `&`, `Stopped` does not).
 - Report background job completion (`Done` or `Exit N`); never report foreground job completion.
 - Support `%n`, `%%`, `%+`, `%-`, and bare `fg`/`bg` with exact `bash: <cmd>: <spec>: no such job` errors.
+
+---
+
+## Stage: Feature 1 — Real POSIX Command Substitution (`$(...)` and `` `...` ``)
+**Status:** Implemented & Verified
+
+### Requirements
+- Scan `$(...)` (with nested/quoted paren depth tracking) and `` `...` `` inside `rawTokenize()` (`src/shell_capstone.hpp`) both unquoted and inside `"..."` so inner pipes, quotes, and operators stay inside the outer word token.
+- Extend `expandWordToWords()` (`src/shell_capstone.hpp`) with an optional `CommandRunner` callback (defaulting to `nullptr`) to evaluate `$(...)` and `` `...` `` (honoring `'...'` and `\` protection, double-quote literal retention, and unquoted field splitting + globbing).
+- Implement real POSIX `runPosixCommandSubstitution()` in `src/main.cpp` using `pipe()`, `fork()`, `dup2(writeEnd, STDOUT_FILENO)`, recursive `executeLine()`, `read()` loop, and `waitpid()`, stripping all trailing `\n` characters.
+- Support `$(...)` and `` `...` `` in unquoted heredoc bodies (`expandHereDocBody()`) as well.
+- Build and verify end-to-end in WSL (`cmake --build ./build` + `./build/shell` tests).
