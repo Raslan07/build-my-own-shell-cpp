@@ -2,6 +2,7 @@
 #include "braces.hpp"
 #include "builtins.hpp"
 #include "completion.hpp"
+#include "tui_state.hpp"
 #include "control_flow.hpp"
 #include "expand.hpp"
 #include "glob.hpp"
@@ -4275,6 +4276,70 @@ static bool readInteractiveLine(
   return false;
 }
 
+void emitTuiStatus(int statusFd, const RuntimeContext &ctx)
+{
+  if (statusFd < 0)
+  {
+    return;
+  }
+
+  TuiSnapshot snap;
+  snap.pwd = ctx.state.pwd;
+  snap.lastStatus = ctx.state.lastStatus;
+
+  for (const auto &[id, job] : ctx.jobs.jobs())
+  {
+    std::string st = "Running";
+    if (job.state == JobState::Stopped) st = "Stopped";
+    else if (job.state == JobState::Foreground) st = "Foreground";
+    else if (job.state == JobState::Done) st = "Done";
+    snap.jobs.push_back({id, job.pid, std::move(st), job.command});
+  }
+
+  const auto &hist = ctx.history.entries();
+  size_t histStart = (hist.size() > 50) ? (hist.size() - 50) : 0;
+  for (size_t i = histStart; i < hist.size(); ++i)
+  {
+    snap.history.push_back(hist[i]);
+  }
+
+  for (const auto &[k, v] : ctx.vars)
+  {
+    snap.vars.push_back({k, v, ctx.exportedVars.contains(k)});
+  }
+  std::sort(snap.vars.begin(), snap.vars.end(), [](const TuiKvEntry &a, const TuiKvEntry &b) {
+    return a.name < b.name;
+  });
+
+  for (const auto &[k, v] : ctx.aliases)
+  {
+    snap.aliases.emplace_back(k, v);
+  }
+  std::sort(snap.aliases.begin(), snap.aliases.end(), [](const auto &a, const auto &b) {
+    return a.first < b.first;
+  });
+
+  for (const auto &[name, _] : ctx.functions)
+  {
+    snap.functions.push_back(name);
+  }
+  std::sort(snap.functions.begin(), snap.functions.end());
+
+  std::string payload = encodeTuiSnapshot(snap);
+  size_t written = 0;
+  while (written < payload.size())
+  {
+    ssize_t n = write(statusFd, payload.data() + written, payload.size() - written);
+    if (n < 0)
+    {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (n == 0) break;
+    written += static_cast<size_t>(n);
+  }
+}
+
 int main(int argc, char **argv)
 {
   std::string shellName = (argc > 0 && argv != nullptr && argv[0] != nullptr) ? argv[0] : "shell";
@@ -4282,21 +4347,43 @@ int main(int argc, char **argv)
   bool dashCMode = false;
   std::string dashCCmd;
   std::string scriptFile;
+  int statusFd = -1;
+  int argIdx = 1;
 
-  if (argc > 1 && argv[1] != nullptr && std::string_view(argv[1]) == "-c")
+  if (argIdx < argc && argv[argIdx] != nullptr && std::string_view(argv[argIdx]) == "--status-fd")
   {
-    if (argc < 3 || argv[2] == nullptr)
+    if (argIdx + 1 >= argc || argv[argIdx + 1] == nullptr)
+    {
+      std::cerr << shellName << ": --status-fd: option requires an argument\n";
+      return 2;
+    }
+    int parsedFd = -1;
+    std::string_view fdStr(argv[argIdx + 1]);
+    auto [ptr, ec] = std::from_chars(fdStr.data(), fdStr.data() + fdStr.size(), parsedFd);
+    if (ec != std::errc{} || ptr != fdStr.data() + fdStr.size() || parsedFd < 0)
+    {
+      std::cerr << shellName << ": invalid --status-fd: " << fdStr << '\n';
+      return 2;
+    }
+    statusFd = parsedFd;
+    fcntl(statusFd, F_SETFD, FD_CLOEXEC);
+    argIdx += 2;
+  }
+
+  if (argIdx < argc && argv[argIdx] != nullptr && std::string_view(argv[argIdx]) == "-c")
+  {
+    if (argIdx + 1 >= argc || argv[argIdx + 1] == nullptr)
     {
       std::cerr << shellName << ": -c: option requires an argument\n";
       return 2;
     }
     dashCMode = true;
-    dashCCmd = argv[2];
-    if (argc > 3 && argv[3] != nullptr)
+    dashCCmd = argv[argIdx + 1];
+    if (argIdx + 2 < argc && argv[argIdx + 2] != nullptr)
     {
-      shellName = argv[3];
+      shellName = argv[argIdx + 2];
     }
-    for (int i = 4; i < argc; ++i)
+    for (int i = argIdx + 3; i < argc; ++i)
     {
       if (argv[i] != nullptr)
       {
@@ -4304,11 +4391,11 @@ int main(int argc, char **argv)
       }
     }
   }
-  else if (argc > 1 && argv[1] != nullptr)
+  else if (argIdx < argc && argv[argIdx] != nullptr)
   {
-    scriptFile = argv[1];
-    shellName = argv[1];
-    for (int i = 2; i < argc; ++i)
+    scriptFile = argv[argIdx];
+    shellName = argv[argIdx];
+    for (int i = argIdx + 1; i < argc; ++i)
     {
       if (argv[i] != nullptr)
       {
@@ -4458,6 +4545,7 @@ int main(int argc, char **argv)
     {
       reapBackgroundJobs(jobs);
       jobs.reportDone(std::cout);
+      emitTuiStatus(statusFd, ctx);
 
       std::string promptStr = "$ ";
       if (isInteractive)
@@ -4571,5 +4659,10 @@ int main(int argc, char **argv)
     }
   }
 
+  emitTuiStatus(statusFd, ctx);
+  if (statusFd >= 0)
+  {
+    close(statusFd);
+  }
   return finalCode;
 }

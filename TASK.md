@@ -363,3 +363,19 @@
 - Wire `enable_testing()` and CTest targets (`HeaderUnitTests`, `ShellIntegrationTests`) into `CMakeLists.txt`.
 - Add `CMakePresets.json` (`linux-debug-asan` with ASan+UBSan and `linux-release`) and `.github/workflows/ci.yml` for automated Ubuntu builds and `ctest` execution.
 - Build and run `ctest --output-on-failure` in WSL, update `PROGRESS.md`, and commit locally on `main`.
+
+---
+
+## Stage: Feature 10 — FTXUI Terminal UI (`shell_tui`)
+**Status:** Implemented & Verified
+
+### Requirements
+- Add standalone `src/vt_buffer.hpp` (pure C++23 VT100/ANSI screen buffer with SGR colors, cursor movement, line/screen erase, OSC stripping, resize, and scrollback).
+- Add standalone `src/tui_state.hpp` (JSON telemetry encoder/decoder for `pwd`, `status`, `jobs`, `history`, `vars`, `aliases`, `functions`).
+- Add optional `--status-fd <N>` flag to `src/main.cpp` emitting live JSON telemetry snapshots before each prompt without affecting normal stdin/stdout/stderr.
+- Create `tui/main.cpp` using **FTXUI** + Linux `forkpty()` to spawn `./build/shell --status-fd <fd>` inside a live PTY, rendering:
+  - Header bar with `$PWD`, `$?` status badge, active job count, and shortcut hints.
+  - Interactive VT terminal pane forwarding keystrokes (including Tab completion, Ctrl-C/Z/R, arrow keys) and handling terminal resizes (`TIOCSWINSZ`) + scrollback (`PgUp`/`PgDn`).
+  - Toggleable (`Ctrl-B`) right sidebar with live tabs for **Jobs**, **History**, **Vars**, and **Aliases/Functions**.
+- Wire `shell_tui` into `CMakeLists.txt` (`find_package(ftxui)` with `FetchContent` v5.0.0 fallback) and `.github/workflows/ci.yml` (`libftxui-dev`).
+- Add unit tests for `vt_buffer.hpp` & `tui_state.hpp` in `tests/header_tests.cpp` and `--status-fd` tests in `tests/shell_integration.py`, then build and verify in WSL.

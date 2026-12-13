@@ -26,6 +26,8 @@
 #include "redirect_applier.hpp"
 #include "redirects.hpp"
 #include "shell_capstone.hpp"
+#include "tui_state.hpp"
+#include "vt_buffer.hpp"
 
 static void testPipeline()
 {
@@ -830,6 +832,55 @@ static void testCompletion()
          "\\e[32malice@box:~/proj (proj) [42]$ \\");
 }
 
+static void testVtBuffer()
+{
+  VtBuffer vt(4, 10, 50);
+  vt.feed("hello");
+  assert(vt.plainRowText(0) == "hello");
+  assert(vt.cursorRow() == 0 && vt.cursorCol() == 5);
+
+  vt.feed("\r\x1b[1;32mhi\x1b[0m\x1b[K");
+  assert(vt.plainRowText(0) == "hi");
+  assert(vt.row(0)[0].bold && vt.row(0)[0].fg.kind == VtColor::Kind::Palette16 && vt.row(0)[0].fg.idx == 2);
+  assert(!vt.row(0)[2].bold && vt.row(0)[2].fg.kind == VtColor::Kind::Default);
+
+  vt.feed("\x1b]0;Title\x07\r\nL1\r\nL2\r\nL3\r\nL4");
+  assert(vt.scrollbackSize() >= 1);
+  assert(vt.plainRowText(3) == "L4");
+
+  vt.feed("\r\n\x1b[38;5;202;48;2;10;20;30mX\x1b[0m");
+  const VtCell &cx = vt.row(3)[0];
+  assert(cx.ch == 'X');
+  assert(cx.fg.kind == VtColor::Kind::Palette256 && cx.fg.idx == 202);
+  assert(cx.bg.kind == VtColor::Kind::Rgb && cx.bg.r == 10 && cx.bg.g == 20 && cx.bg.b == 30);
+
+  vt.resize(2, 10);
+  assert(vt.rows() == 2 && vt.plainRowText(1) == "X");
+}
+
+static void testTuiState()
+{
+  TuiSnapshot in;
+  in.pwd = "/home/user/proj\"1";
+  in.lastStatus = 127;
+  in.jobs.push_back({1, 4321, "Running", "sleep 10"});
+  in.history = {"echo \"hi\"", "ls -la"};
+  in.vars = {{"HOME", "/home/user", true}, {"LOCAL", "v\\1", false}};
+  in.aliases = {{"ll", "ls -la"}};
+  in.functions = {"greet"};
+
+  std::string json = encodeTuiSnapshot(in);
+  TuiSnapshot out;
+  assert(decodeTuiSnapshot(json, out));
+  assert(out.pwd == in.pwd);
+  assert(out.lastStatus == 127);
+  assert(out.jobs.size() == 1 && out.jobs[0].id == 1 && out.jobs[0].pid == 4321 && out.jobs[0].state == "Running" && out.jobs[0].command == "sleep 10");
+  assert(out.history == in.history);
+  assert(out.vars.size() == 2 && out.vars[0].exported && !out.vars[1].exported && out.vars[1].value == "v\\1");
+  assert(out.aliases.size() == 1 && out.aliases[0].first == "ll" && out.aliases[0].second == "ls -la");
+  assert(out.functions == in.functions);
+}
+
 int main()
 {
   testPipeline();
@@ -851,6 +902,8 @@ int main()
   testBraces();
   testControlFlow();
   testCompletion();
-  std::cout << "ALL 19 HEADER TEST SUITES PASSED\n";
+  testVtBuffer();
+  testTuiState();
+  std::cout << "ALL 21 HEADER TEST SUITES PASSED\n";
   return 0;
 }

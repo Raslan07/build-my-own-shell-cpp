@@ -24,6 +24,9 @@ A modular POSIX-compliant shell implementation in **C++23**, featuring an intera
 | [src/history.hpp](src/history.hpp) | `HistoryList` and `expandHistory()` (`!!`, `!N`, `!-N`, `!$`, `!*`, `!string`, `^old^new`) |
 | [src/jobs.hpp](src/jobs.hpp) | `JobTable` for `fg`, `bg`, `jobs`, Ctrl-Z stopping, MRU `+`/`-` markers, and background completion reporting |
 | [src/shell_capstone.hpp](src/shell_capstone.hpp) | `WholeShell::runLine()` integrating lexing, expansion, field splitting, globbing, pipelines, redirections, and execution planning |
+| [src/vt_buffer.hpp](src/vt_buffer.hpp) | Self-contained VT100/ANSI screen buffer with SGR colors, cursor control, and scrollback |
+| [src/tui_state.hpp](src/tui_state.hpp) | JSON telemetry encoder/decoder for live TUI snapshots (`--status-fd`) |
+| [tui/main.cpp](tui/main.cpp) | FTXUI + `forkpty()` split-pane TUI dashboard (`shell_tui`) with live Jobs, History, Vars, and Aliases sidebar |
 
 ---
 
@@ -34,7 +37,9 @@ Requires a POSIX environment (Linux / macOS / WSL), **CMake >= 3.13**, a **C++23
 ```sh
 cmake -B build -S .
 cmake --build ./build
-./build/shell
+./build/shell       # Interactive CLI shell
+./build/shell_tui   # FTXUI split-pane Terminal UI
+ctest --test-dir ./build --output-on-failure
 ```
 
 ---

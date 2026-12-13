@@ -17,7 +17,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ python3
+          sudo apt-get install -y cmake g++ python3 libftxui-dev
 
       - name: Configure and test (Debug + ASan/UBSan)
         run: |

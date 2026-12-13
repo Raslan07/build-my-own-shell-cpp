@@ -420,3 +420,19 @@
 
 ## Checkpoint (2026-12-13 — Complete)
 - **Completed & Committed on `main`**: All 9 features from `FEATURE.md` (Features 1–9) are implemented, verified under CTest + ASan/UBSan in WSL, and committed locally on `main` (ready for `git push origin main`).
+
+---
+
+## 2026-12-13 — Feature 10: FTXUI Terminal UI (`shell_tui`)
+
+### Changes Made
+- **[src/vt_buffer.hpp](file:///d:/codecrafters-shell-cpp/src/vt_buffer.hpp)**: Added pure C++23 `VtBuffer` (SGR 16/256/RGB colors, bold/dim/underline/reverse, cursor positioning, line/screen erase, OSC stripping, resize, and scrollback).
+- **[src/tui_state.hpp](file:///d:/codecrafters-shell-cpp/src/tui_state.hpp)**: Added `TuiSnapshot`, `encodeTuiSnapshot()`, and `decodeTuiSnapshot()` JSON telemetry serializer/parser.
+- **[src/main.cpp](file:///d:/codecrafters-shell-cpp/src/main.cpp)**: Added optional `--status-fd <N>` (`FD_CLOEXEC`) telemetry output emitting live `pwd`, `status`, `jobs`, `history`, `vars`, `aliases`, and `functions` before each prompt and on exit.
+- **[tui/main.cpp](file:///d:/codecrafters-shell-cpp/tui/main.cpp)**: Built `shell_tui` using FTXUI + `forkpty()` with live resize (`TIOCSWINSZ`), scrollback (`PgUp`/`PgDn`), `Ctrl-B`/`F2` collapsible sidebar (`Jobs`, `History`, `Vars`, `Aliases` tabs via `F3` or mouse), and `screen.ExitLoopClosure()` clean exit.
+- **[CMakeLists.txt](file:///d:/codecrafters-shell-cpp/CMakeLists.txt)** & **[.github/workflows/ci.yml](file:///d:/codecrafters-shell-cpp/.github/workflows/ci.yml)**: Added `BUILD_TUI` option with `find_package(ftxui)` + `FetchContent` (`v5.0.0`) fallback and `libftxui-dev` in CI.
+- **[tests/header_tests.cpp](file:///d:/codecrafters-shell-cpp/tests/header_tests.cpp)** & **[tests/shell_integration.py](file:///d:/codecrafters-shell-cpp/tests/shell_integration.py)**: Added `testVtBuffer()`, `testTuiState()` (21 header suites), `test_status_fd_telemetry()`, and `test_shell_tui_pty_smoke()`.
+
+### Verification
+- Built `shell`, `shell_tui`, and `header_tests` cleanly in WSL via CMake (`[100%] Built target shell_tui`, `[100%] Built target header_tests`).
+- Ran `ctest --test-dir ./build --output-on-failure` in WSL: **2/2 passed** (`HeaderUnitTests` + `ShellIntegrationTests`).

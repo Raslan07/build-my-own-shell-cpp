@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
+import fcntl
+import json
 import os
 import pty
 import select
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 from pathlib import Path
 
@@ -294,6 +298,93 @@ def test_pty_tab_ps1_histfile(shell_bin: str, tmp: Path) -> None:
     assert "echo pty_tab" in hist_file.read_text()
 
 
+def test_status_fd_telemetry(shell_bin: str, tmp: Path) -> None:
+    r_fd, w_fd = os.pipe()
+    os.set_inheritable(w_fd, True)
+    try:
+        proc = subprocess.run(
+            [shell_bin, "--status-fd", str(w_fd)],
+            input="export TUI_VAR=hello\nalias ll='ls -la'\ncd /tmp\nfalse\nexit 0\n",
+            text=True,
+            capture_output=True,
+            cwd=str(tmp),
+            pass_fds=(w_fd,),
+            timeout=10,
+        )
+    finally:
+        os.close(w_fd)
+
+    chunks = []
+    while True:
+        data = os.read(r_fd, 4096)
+        if not data:
+            break
+        chunks.append(data)
+    os.close(r_fd)
+
+    assert proc.returncode == 0, proc.stderr
+    lines = [ln for ln in b"".join(chunks).decode("utf-8").splitlines() if ln.strip()]
+    assert len(lines) >= 5, lines
+    after_false = json.loads(lines[-2])
+    last = json.loads(lines[-1])
+    assert after_false["status"] == 1, after_false
+    assert last["pwd"] == "/tmp", last
+    assert last["status"] == 0, last
+    assert any(v["name"] == "TUI_VAR" and v["value"] == "hello" and v["exported"] for v in last["vars"]), last
+    assert any(a["name"] == "ll" and a["value"] == "ls -la" for a in last["aliases"]), last
+
+
+def test_shell_tui_pty_smoke(shell_bin: str, tmp: Path) -> None:
+    tui_bin = Path(shell_bin).with_name("shell_tui")
+    if not tui_bin.exists():
+        return
+    master_fd, slave_fd = pty.openpty()
+    fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+    env = os.environ.copy()
+    env["TERM"] = "xterm-256color"
+    env["PATH"] = "/usr/bin:/bin"
+    env["HOME"] = str(tmp)
+    proc = subprocess.Popen(
+        [str(tui_bin), "--shell", shell_bin],
+        stdin=slave_fd,
+        stdout=slave_fd,
+        stderr=slave_fd,
+        env=env,
+        cwd=str(tmp),
+        close_fds=True,
+    )
+    os.close(slave_fd)
+
+    out = bytearray()
+    def drain(dur: float) -> None:
+        end = time.time() + dur
+        while time.time() < end:
+            r, _, _ = select.select([master_fd], [], [], 0.05)
+            if r:
+                try:
+                    chunk = os.read(master_fd, 8192)
+                    if not chunk:
+                        break
+                    out.extend(chunk)
+                except OSError:
+                    break
+
+    try:
+        drain(0.4)
+        os.write(master_fd, b"echo tui_ctest_ok\r")
+        drain(0.4)
+        os.write(master_fd, b"exit\r")
+        drain(0.5)
+        proc.wait(timeout=5)
+    finally:
+        os.close(master_fd)
+
+    txt = out.decode("utf-8", errors="replace")
+    assert proc.returncode == 0, f"shell_tui rc={proc.returncode}"
+    assert "POSIX Shell TUI" in txt
+    assert "tui_ctest_ok" in txt
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print(f"Usage: {sys.argv[0]} <path-to-shell>", file=sys.stderr)
@@ -308,6 +399,8 @@ def main() -> int:
         test_arith_braces_tilde_test_read_trap_cli(shell_bin, tmp)
         test_control_flow_and_functions(shell_bin)
         test_pty_tab_ps1_histfile(shell_bin, tmp)
+        test_status_fd_telemetry(shell_bin, tmp)
+        test_shell_tui_pty_smoke(shell_bin, tmp)
     print("ALL SHELL INTEGRATION TESTS PASSED")
     return 0
 
