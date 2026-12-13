@@ -1935,23 +1935,28 @@ bool runShellBuiltin(
   if (cmd == "tree")
   {
     TreeOptions opts;
+    int colorOverride = -1; // -1=auto, 0=off, 1=on
     std::string target = ".";
     bool hasTarget = false;
 
     for (size_t i = 1; i < args.size(); ++i)
     {
       const std::string &arg = args[i];
-      if (arg == "-a")
-      {
-        opts.showHidden = true;
-      }
-      else if (arg == "-d")
-      {
-        opts.dirsOnly = true;
-      }
-      else if (arg == "--ascii")
+      if (arg == "--ascii")
       {
         opts.asciiOnly = true;
+      }
+      else if (arg == "--prune")
+      {
+        opts.pruneEmpty = true;
+      }
+      else if (arg == "--color")
+      {
+        colorOverride = 1;
+      }
+      else if (arg == "--no-color")
+      {
+        colorOverride = 0;
       }
       else if (arg == "-L")
       {
@@ -1972,6 +1977,68 @@ bool runShellBuiltin(
         }
         opts.maxDepth = depth;
       }
+      else if (arg == "-P")
+      {
+        if (i + 1 >= args.size())
+        {
+          err << "tree: -P requires a pattern\n";
+          state.lastStatus = 2;
+          return true;
+        }
+        opts.includePattern = args[++i];
+      }
+      else if (arg == "-I")
+      {
+        if (i + 1 >= args.size())
+        {
+          err << "tree: -I requires a pattern\n";
+          state.lastStatus = 2;
+          return true;
+        }
+        opts.ignorePattern = args[++i];
+      }
+      else if (arg.starts_with('-') && arg.size() > 1 && arg[1] != '-')
+      {
+        for (size_t k = 1; k < arg.size(); ++k)
+        {
+          char flag = arg[k];
+          if (flag == 'a')
+          {
+            opts.showHidden = true;
+          }
+          else if (flag == 'd')
+          {
+            opts.dirsOnly = true;
+          }
+          else if (flag == 's')
+          {
+            opts.showSize = true;
+          }
+          else if (flag == 'h')
+          {
+            opts.showSize = true;
+            opts.humanSize = true;
+          }
+          else if (flag == 'f')
+          {
+            opts.fullPath = true;
+          }
+          else if (flag == 'S')
+          {
+            opts.sortBy = TreeSortMode::Size;
+          }
+          else if (flag == 'r')
+          {
+            opts.reverseSort = true;
+          }
+          else
+          {
+            err << "tree: invalid option '-" << flag << "'\n";
+            state.lastStatus = 2;
+            return true;
+          }
+        }
+      }
       else if (arg.starts_with('-') && arg.size() > 1)
       {
         err << "tree: invalid option '" << arg << "'\n";
@@ -1991,6 +2058,21 @@ bool runShellBuiltin(
       }
     }
 
+    if (colorOverride == 1)
+    {
+      opts.color = true;
+    }
+    else if (colorOverride == 0)
+    {
+      opts.color = false;
+    }
+    else
+    {
+      const char *noColor = std::getenv("NO_COLOR");
+      opts.color = (&out == &std::cout && isatty(STDOUT_FILENO) == 1 &&
+                    (!noColor || *noColor == '\0'));
+    }
+
     std::filesystem::path targetPath(target);
     if (!targetPath.is_absolute())
     {
@@ -2005,16 +2087,7 @@ bool runShellBuiltin(
       return true;
     }
     res.rootLabel = target;
-    out << res.rootLabel << '\n';
-    for (const TreeLine &line : res.lines)
-    {
-      out << line.prefix << line.name << (line.isDir ? "/" : "") << '\n';
-    }
-    out << '\n' << res.dirCount << " directories, " << res.fileCount << " files\n";
-    if (res.truncated)
-    {
-      out << "... (truncated)\n";
-    }
+    out << renderTreeOutput(res, opts);
     state.lastStatus = 0;
     return true;
   }

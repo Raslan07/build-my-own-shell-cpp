@@ -450,3 +450,20 @@
 ### Verification
 - Built `shell`, `shell_tui`, and `header_tests` cleanly in WSL for both default and `linux-debug-asan` (ASan + UBSan) presets.
 - Ran `ctest --test-dir ./build --output-on-failure` (**2/2 passed**, `2.32s`) and `ctest --preset linux-debug-asan` (**2/2 passed**, `4.02s`).
+
+---
+
+## 2026-12-13 — Feature 12: High-Efficiency, Colorized & Feature-Rich `tree` Viewer
+
+### Changes Made
+- **[src/tree.hpp](file:///d:/codecrafters-shell-cpp/src/tree.hpp)**:
+  - Rewrote directory walker with stack-allocated `prefixBuf`/`relPathBuf` (avoiding per-node ancestor string reallocations) and lazy `file_size()` stat lookups (skipped unless `showSize` or `TreeSortMode::Size` is active).
+  - Added `formatHumanSize()`, pipe-separated glob filters (`-P` include / `-I` ignore via `matchComponent`), `--prune` empty-directory removal, `-S` size sorting, `-r` reverse sorting, `-f` full relative paths, symlink target resolution (`-> target`), executable permission detection, and ANSI `--color` output via `renderTreeOutput()`.
+- **[src/main.cpp](file:///d:/codecrafters-shell-cpp/src/main.cpp)**: Extended `tree` built-in with `-a`, `-d`, `-s`, `-h`, `-f`, `-S`, `-r`, `--prune`, `--ascii`, `--color`, `--no-color`, `-L <depth>`, `-P <pat>`, and `-I <pat>` (auto-enabling ANSI colors only when writing to a TTY and `NO_COLOR` is unset).
+- **[tui/main.cpp](file:///d:/codecrafters-shell-cpp/tui/main.cpp)**: Upgraded the `Files` sidebar tab with clickable toolbar controls (`..`, `Dot-/Dot+`, `Clean/All`, `Name/Size`, `L1..L5`, `R`), colorized category badges (`[D]`, `->`, `*`, extension colors), right-aligned human sizes/symlink targets, and mouse click navigation (`cd` on dirs, quoted path insertion on files).
+- **[tests/header_tests.cpp](file:///d:/codecrafters-shell-cpp/tests/header_tests.cpp)** & **[tests/shell_integration.py](file:///d:/codecrafters-shell-cpp/tests/shell_integration.py)**: Added assertions for `formatHumanSize()`, `-sh`, `-P`, `-I`, `--prune`, `-S`, `-f`, and `--color`.
+
+### Verification
+- Verified `src/tree.hpp` standalone compilation with `g++ -std=c++23 -Wall -Wextra -Werror`.
+- Built `shell`, `shell_tui`, and `header_tests` cleanly in WSL for both default and `linux-debug-asan` (ASan + UBSan) presets.
+- Ran `ctest --test-dir ./build --output-on-failure` (**2/2 passed**: `HeaderUnitTests` `0.02s`, `ShellIntegrationTests` `2.16s`) and `ctest --preset linux-debug-asan` (**2/2 passed**: `HeaderUnitTests` `0.20s`, `ShellIntegrationTests` `3.78s`).

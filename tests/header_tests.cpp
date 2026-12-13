@@ -925,6 +925,48 @@ static void testTree()
   assert(fmtUni.find("├── sub/") != std::string::npos);
   assert(fmtUni.find("└── a.txt") != std::string::npos);
 
+  assert(formatHumanSize(512) == "512B");
+  assert(formatHumanSize(1536) == "1.5K");
+  assert(formatHumanSize(1024ULL * 1024) == "1.0M");
+
+  std::filesystem::create_directories(tmpRoot / "empty_dir");
+  {
+    std::ofstream(tmpRoot / "big.log") << std::string(1536, 'z');
+  }
+
+  TreeOptions sizeOpts;
+  sizeOpts.asciiOnly = true;
+  sizeOpts.showSize = true;
+  sizeOpts.humanSize = true;
+  sizeOpts.sortBy = TreeSortMode::Size;
+  auto rSize = buildDirectoryTree(tmpRoot, sizeOpts);
+  assert(rSize.ok && rSize.totalBytes == 1547);
+  std::string fmtSize = renderTreeOutput(rSize, sizeOpts);
+  assert(fmtSize.find("1.5K") != std::string::npos);
+  assert(fmtSize.find("big.log") != std::string::npos);
+
+  TreeOptions pruneOpts;
+  pruneOpts.asciiOnly = true;
+  pruneOpts.includePattern = "*.cpp";
+  pruneOpts.pruneEmpty = true;
+  pruneOpts.fullPath = true;
+  std::string fmtPrune = formatDirectoryTree(tmpRoot, pruneOpts);
+  assert(fmtPrune.find("sub/nested.cpp") != std::string::npos);
+  assert(fmtPrune.find("empty_dir") == std::string::npos);
+  assert(fmtPrune.find("a.txt") == std::string::npos);
+
+  TreeOptions ignOpts;
+  ignOpts.asciiOnly = true;
+  ignOpts.ignorePattern = "sub|empty_dir|*.log";
+  auto rIgn = buildDirectoryTree(tmpRoot, ignOpts);
+  assert(rIgn.ok && rIgn.dirCount == 0 && rIgn.fileCount == 1);
+  assert(rIgn.lines.size() == 1 && rIgn.lines[0].name == "a.txt");
+
+  TreeOptions colorOpts;
+  colorOpts.color = true;
+  std::string fmtColor = formatDirectoryTree(tmpRoot, colorOpts);
+  assert(fmtColor.find("\x1b[") != std::string::npos);
+
   auto rErr = buildDirectoryTree(tmpRoot / "does_not_exist");
   assert(!rErr.ok && rErr.error == "cannot open directory");
 

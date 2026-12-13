@@ -308,16 +308,25 @@ def test_tree_and_default_ll(shell_bin: str, tmp: Path) -> None:
     script = (
         "alias ll\n"
         f"cd {tree_dir}\n"
+        "mkdir -p empty_dir\n"
+        "printf '%01536d' 0 > big.log\n"
         "ll\n"
         "alias ll='echo custom_ll'\n"
         "ll\n"
         f"tree --ascii {tree_dir}\n"
+        f"tree --ascii -sh {tree_dir}\n"
+        f"tree --ascii -P '*.txt' --prune -f {tree_dir}\n"
+        f"tree --ascii -I 'sub|empty_dir|big.log' {tree_dir}\n"
+        f"tree --ascii -S {tree_dir}\n"
+        f"tree --ascii --color {tree_dir}\n"
         f"tree --ascii -d -L 1 {tree_dir}\n"
         f"tree --ascii -a -L 1 {tree_dir}\n"
         f"tree {tmp}/no_such_dir\n"
         "echo tree_missing=$?\n"
         "tree -L bad\n"
         "echo tree_bad_l=$?\n"
+        "tree -P\n"
+        "echo tree_bad_p=$?\n"
         "exit 0\n"
     )
     res = run_shell(shell_bin, script)
@@ -326,13 +335,20 @@ def test_tree_and_default_ll(shell_bin: str, tmp: Path) -> None:
     assert "alias ll='ls -ll'" in cleaned
     assert "file.txt" in cleaned
     assert "custom_ll" in cleaned
+    assert "|-- empty_dir/" in cleaned
     assert "|-- sub/" in cleaned
     assert "`-- file.txt" in cleaned
+    assert "1.5K" in cleaned
+    assert "total" in cleaned
+    assert "sub/deep.txt" in cleaned
+    assert "0 directories, 1 files" in cleaned
     assert "1 directories, 2 files" in cleaned
-    assert "1 directories, 0 files" in cleaned
+    assert "2 directories, 0 files" in cleaned
     assert ".git/" in cleaned
+    assert "\x1b[" in cleaned
     assert "tree_missing=1" in cleaned
     assert "tree_bad_l=2" in cleaned
+    assert "tree_bad_p=2" in cleaned
 
 
 def test_status_fd_telemetry(shell_bin: str, tmp: Path) -> None:

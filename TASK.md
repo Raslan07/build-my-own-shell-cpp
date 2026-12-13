@@ -393,3 +393,16 @@
 - Wire `tree` built-in command (`tree [dir] [-a] [-d] [-L depth]`) and default `ll` alias (`ll='ls -ll'`) into `src/main.cpp` (and update `FEATURE.md` with the `tree` & `ll` prompt).
 - Add a live **Files** tab in `shell_tui` (`tui/main.cpp`) rendering the directory tree of `$PWD` alongside **Jobs**, **History**, **Vars**, and **Aliases** (with `F4` or `r` / auto-refresh on snapshot changes and Up/Down scrolling if needed).
 - Add unit tests for `src/tree.hpp` in `tests/header_tests.cpp` and integration tests for `tree` and `ll` in `tests/shell_integration.py`, then build and verify with `ctest` in WSL.
+
+---
+
+## Stage: Feature 12 — High-Efficiency, Colorized & Feature-Rich `tree` Viewer
+**Status:** Implemented & Verified
+
+### Requirements
+- Upgrade `src/tree.hpp`:
+  - Stack-allocated `prefixBuf` during recursion (avoiding repeated ancestor string allocations) and optional `showSize` (skipping `file_size()` syscalls unless needed).
+  - Support `-s` / `-h` (human-readable sizes `B`/`K`/`M`/`G` + cumulative `totalBytes`), `-P <pat>` (include glob), `-I <pat>` (ignore glob, supporting `|`-separated patterns via `matchComponent`), `--prune` (hide empty dirs after filtering), `-S` (sort by size), `-r` (reverse sort), `-f` (full relative path), symlink target resolution (`-> target`), executable bit detection, and `--color` ANSI formatting.
+- Upgrade `tree` built-in in `src/main.cpp` to parse `-a`, `-d`, `-s`, `-h`, `-f`, `-S`, `-r`, `--prune`, `--ascii`, `--color`, `--no-color`, `-L <depth>`, `-P <pat>`, `-I <pat>` (auto-enabling ANSI color only on TTY stdout).
+- Upgrade the `Files` tab in `tui/main.cpp` with clickable `[Hidden]` / `[Clean]` / `[Refresh]` controls, category badges & colors (dirs, symlinks, executables, C++/Python/docs/configs), right-aligned human-readable sizes, and click-to-insert / click-dir-to-`cd` support.
+- Update `tests/header_tests.cpp` and `tests/shell_integration.py`, then build and verify via `ctest` (default + ASan/UBSan) in WSL.

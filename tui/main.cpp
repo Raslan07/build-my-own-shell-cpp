@@ -6,6 +6,7 @@
 #include <ftxui/component/event.hpp>
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/dom/elements.hpp>
+#include <ftxui/screen/box.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -61,6 +62,58 @@ bool writeAllFd(int fd, std::string_view data)
     off += static_cast<size_t>(n);
   }
   return true;
+}
+
+std::string shellQuoteSingle(std::string_view text)
+{
+  std::string out = "'";
+  for (char c : text)
+  {
+    if (c == '\'')
+    {
+      out += "'\\''";
+    }
+    else
+    {
+      out.push_back(c);
+    }
+  }
+  out.push_back('\'');
+  return out;
+}
+
+ftxui::Color fileExtensionColor(std::string_view name)
+{
+  size_t dot = name.rfind('.');
+  if (dot != std::string_view::npos && dot > 0)
+  {
+    std::string_view ext = name.substr(dot);
+    if (ext == ".cpp" || ext == ".hpp" || ext == ".cc" || ext == ".hh" || ext == ".c" || ext == ".h")
+    {
+      return ftxui::Color::Yellow;
+    }
+    if (ext == ".py" || ext == ".sh" || ext == ".zsh" || ext == ".bash")
+    {
+      return ftxui::Color::Magenta;
+    }
+    if (ext == ".md" || ext == ".txt" || ext == ".rst")
+    {
+      return ftxui::Color::White;
+    }
+    if (ext == ".json" || ext == ".yaml" || ext == ".yml" || ext == ".toml" || ext == ".cmake")
+    {
+      return ftxui::Color::Cyan;
+    }
+    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".svg" || ext == ".pdf")
+    {
+      return ftxui::Color::RedLight;
+    }
+  }
+  if (name == "CMakeLists.txt" || name == "Makefile" || name == "LICENSE")
+  {
+    return ftxui::Color::YellowLight;
+  }
+  return ftxui::Color::Default;
 }
 
 std::string resolveShellBinary(const std::string &explicitPath)
@@ -376,8 +429,28 @@ int main(int argc, char **argv)
   std::vector<std::string> tabNames = {"Jobs", "Files", "History", "Vars", "Aliases"};
   auto tabToggle = ftxui::Toggle(&tabNames, &sidebarTab);
   TreeResult cachedTree;
-  std::string cachedTreePwd;
+  std::string cachedTreeSig;
   bool forceTreeRefresh = true;
+  bool treeShowHidden = false;
+  bool treeCleanMode = true;
+  bool treeSortBySize = false;
+  int treeMaxDepth = 3;
+
+  struct TreeRowHit
+  {
+    ftxui::Box box;
+    std::string relPath;
+    bool isDir = false;
+  };
+  ftxui::Box sidebarBodyBox;
+  ftxui::Box btnUpBox;
+  ftxui::Box btnHiddenBox;
+  ftxui::Box btnCleanBox;
+  ftxui::Box btnSortBox;
+  ftxui::Box btnDepthBox;
+  ftxui::Box btnRefreshBox;
+  std::vector<TreeRowHit> treeRowHits;
+
   int lastPtyRows = 24;
   int lastPtyCols = 80;
 
@@ -483,36 +556,121 @@ int main(int argc, char **argv)
     }
     else if (sidebarTab == 1)
     {
-      if (forceTreeRefresh || snap.pwd != cachedTreePwd)
+      std::string treeSig = snap.pwd + "|" + (treeShowHidden ? "1" : "0") + "|" +
+                            (treeCleanMode ? "1" : "0") + "|" +
+                            (treeSortBySize ? "1" : "0") + "|" +
+                            std::to_string(treeMaxDepth);
+      if (forceTreeRefresh || treeSig != cachedTreeSig)
       {
-        cachedTree = buildDirectoryTree(snap.pwd, TreeOptions{3, false, false, false, 200});
-        cachedTreePwd = snap.pwd;
+        TreeOptions topts;
+        topts.maxDepth = treeMaxDepth;
+        topts.showHidden = treeShowHidden;
+        topts.showSize = true;
+        topts.humanSize = true;
+        topts.sortBy = treeSortBySize ? TreeSortMode::Size : TreeSortMode::Name;
+        if (treeCleanMode)
+        {
+          topts.ignorePattern = "build|_deps|node_modules|.git";
+        }
+        topts.maxEntries = 300;
+        cachedTree = buildDirectoryTree(snap.pwd, topts);
+        cachedTreeSig = treeSig;
         forceTreeRefresh = false;
       }
+
+      auto pill = [](const std::string &label, bool active, ftxui::Box &box) {
+        auto el = ftxui::text(" " + label + " ");
+        if (active)
+        {
+          el = el | ftxui::bold | ftxui::bgcolor(ftxui::Color::Blue) | ftxui::color(ftxui::Color::White);
+        }
+        else
+        {
+          el = el | ftxui::dim | ftxui::bgcolor(ftxui::Color::GrayDark) | ftxui::color(ftxui::Color::White);
+        }
+        return el | ftxui::reflect(box);
+      };
+
+      sideRows.push_back(hbox({
+          pill("..", false, btnUpBox),
+          text(" "),
+          pill(treeShowHidden ? "Dot+" : "Dot-", treeShowHidden, btnHiddenBox),
+          text(" "),
+          pill(treeCleanMode ? "Clean" : "All", treeCleanMode, btnCleanBox),
+          text(" "),
+          pill(treeSortBySize ? "Size" : "Name", treeSortBySize, btnSortBox),
+          text(" "),
+          pill("L" + std::to_string(treeMaxDepth), true, btnDepthBox),
+          text(" "),
+          pill("R", false, btnRefreshBox),
+      }));
+      sideRows.push_back(separator());
+
+      treeRowHits.clear();
       if (!cachedTree.ok)
       {
         sideRows.push_back(text("tree: " + cachedTree.error) | color(Color::Red));
       }
       else
       {
-        sideRows.push_back(text(cachedTree.rootLabel) | bold | color(Color::Cyan));
+        sideRows.push_back(hbox({
+            text(cachedTree.rootLabel) | bold | color(Color::Cyan),
+            filler(),
+            text(formatHumanSize(cachedTree.totalBytes)) | bold | color(Color::Cyan),
+        }));
+
+        treeRowHits.reserve(cachedTree.lines.size());
         for (const TreeLine &tl : cachedTree.lines)
         {
-          auto nameEl = text(tl.name + (tl.isDir ? "/" : ""));
-          if (tl.isDir)
+          TreeRowHit hit;
+          hit.relPath = tl.displayPath;
+          hit.isDir = tl.isDir;
+
+          Element badgeEl;
+          Element nameEl;
+          if (tl.isSymlink)
           {
-            nameEl = nameEl | bold | color(Color::Blue);
+            badgeEl = text("-> ") | bold | color(Color::Cyan);
+            nameEl = text(tl.name + (tl.isDir ? "/" : "")) | color(Color::Cyan);
           }
+          else if (tl.isDir)
+          {
+            badgeEl = text("[D] ") | bold | color(Color::BlueLight);
+            nameEl = text(tl.name + "/") | bold | color(Color::BlueLight);
+          }
+          else if (tl.isExecutable)
+          {
+            badgeEl = text("* ") | bold | color(Color::GreenLight);
+            nameEl = text(tl.name) | bold | color(Color::GreenLight);
+          }
+          else
+          {
+            Color fc = fileExtensionColor(tl.name);
+            badgeEl = text(" ");
+            nameEl = (fc == Color::Default) ? text(tl.name) : (text(tl.name) | color(fc));
+          }
+
+          std::string rightStr = tl.isSymlink ? ("-> " + tl.symlinkTarget)
+                                              : (tl.isDir ? "" : formatHumanSize(tl.size));
+
+          treeRowHits.push_back(std::move(hit));
+          ftxui::Box &rowBox = treeRowHits.back().box;
+
           sideRows.push_back(hbox({
-              text(tl.prefix) | dim,
-              std::move(nameEl),
-          }));
+                                 text(tl.prefix) | dim,
+                                 std::move(badgeEl),
+                                 std::move(nameEl),
+                                 filler(),
+                                 text(rightStr) | dim,
+                             }) |
+                             ftxui::reflect(rowBox));
         }
         sideRows.push_back(separator());
         sideRows.push_back(text(
-            std::to_string(cachedTree.dirCount) + " dirs, " +
-            std::to_string(cachedTree.fileCount) + " files" +
-            (cachedTree.truncated ? " (truncated)" : "")) | dim);
+            std::to_string(cachedTree.dirCount) + " dirs  " +
+            std::to_string(cachedTree.fileCount) + " files  " +
+            formatHumanSize(cachedTree.totalBytes) +
+            (cachedTree.truncated ? " (trunc)" : "")) | dim);
       }
     }
     else if (sidebarTab == 2)
@@ -577,7 +735,7 @@ int main(int argc, char **argv)
     auto sidebar = vbox({
                        tabToggle->Render(),
                        separator(),
-                       vbox(std::move(sideRows)) | yframe | flex,
+                       vbox(std::move(sideRows)) | yframe | flex | ftxui::reflect(sidebarBodyBox),
                    }) |
                    size(WIDTH, EQUAL, sidebarWidth) | border;
 
@@ -630,6 +788,59 @@ int main(int argc, char **argv)
     }
     if (ev.is_mouse())
     {
+      if (showSidebar && sidebarTab == 1 &&
+          ev.mouse().button == ftxui::Mouse::Left &&
+          ev.mouse().motion == ftxui::Mouse::Pressed &&
+          sidebarBodyBox.Contain(ev.mouse().x, ev.mouse().y))
+      {
+        int mx = ev.mouse().x;
+        int my = ev.mouse().y;
+        if (btnUpBox.Contain(mx, my))
+        {
+          writeAllFd(masterFd, "cd ..\r");
+          return true;
+        }
+        if (btnHiddenBox.Contain(mx, my))
+        {
+          treeShowHidden = !treeShowHidden;
+          return true;
+        }
+        if (btnCleanBox.Contain(mx, my))
+        {
+          treeCleanMode = !treeCleanMode;
+          return true;
+        }
+        if (btnSortBox.Contain(mx, my))
+        {
+          treeSortBySize = !treeSortBySize;
+          return true;
+        }
+        if (btnDepthBox.Contain(mx, my))
+        {
+          treeMaxDepth = (treeMaxDepth >= 5) ? 1 : (treeMaxDepth + 1);
+          return true;
+        }
+        if (btnRefreshBox.Contain(mx, my))
+        {
+          forceTreeRefresh = true;
+          return true;
+        }
+        for (const TreeRowHit &hit : treeRowHits)
+        {
+          if (hit.box.Contain(mx, my))
+          {
+            if (hit.isDir)
+            {
+              writeAllFd(masterFd, "cd " + shellQuoteSingle(hit.relPath) + "\r");
+            }
+            else
+            {
+              writeAllFd(masterFd, shellQuoteSingle(hit.relPath) + " ");
+            }
+            return true;
+          }
+        }
+      }
       return false;
     }
 
