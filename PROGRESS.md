@@ -307,3 +307,20 @@
 - Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
 - Ran end-to-end `./build/shell` tests in WSL for `sleep 0.2 &`, `jobs` (`Running` -> `Done`), `fg %1`, `false &` (`Exit 1`), and `fg %99` error handling — all matched expected output.
 - All 15 header test suites compiled and passed with `g++ -std=c++23 -Wall -Wextra -Werror`.
+
+---
+
+## 2026-12-13 — Feature 4: Performance & Efficiency Optimizations
+
+### Changes Made
+- **[src/main.cpp](file:///d:/codecrafters-shell-cpp/src/main.cpp)**:
+  - Added `PATH` executable hash cache (`cmdHash`, `cachedPathEnv`, `syncHashCache()`, `resolveCommandCached()`) and the `hash [-r] [name...]` built-in; rewrote `findExecutable()` to scan `:` slices via `std::string_view` without `std::stringstream`.
+  - Replaced `std::set` + full-tree scanning in `expandGlobForFilesystem()` with component-filtered `directory_iterator` traversal using `matchComponent()`.
+  - Updated `applyChildRedirections()` to write small heredocs (`<= 4096` bytes) directly into `hdPipe[1]` without `fork()`.
+  - Replaced `std::to_string`/`std::stoul` token-index conversions in `executeCommandString()` with direct `ListSlice` index ranges.
+  - Removed `std::unitbuf` from `std::cout`/`std::cerr`, flushing explicitly before prompts, `fork()`, and `_exit()`.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**: Added and completed Feature 4 requirements.
+
+### Verification
+- Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
+- Ran end-to-end `./build/shell` tests in WSL for `hash`, `hash -r`, globbing (`echo src/*.hpp | wc -w` -> `15`, `missing_*.xyz`), small & 6000-byte heredocs, and `&&`/`||` command lists — all passed.

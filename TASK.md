@@ -280,3 +280,16 @@
   - Reap background jobs via `waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED)` before each prompt and print `Done` / `Exit N` lines.
   - Wire `jobs`, `fg [spec]`, and `bg [spec]` built-ins using `SIGCONT` and `tcsetpgrp`.
 - Build and verify end-to-end in WSL (`cmd &`, `jobs`, `fg`, `bg`, `Ctrl-C` / `SIGTSTP` signal handling, and `Done`/`Exit N` reporting).
+
+---
+
+## Stage: Feature 4 — Performance & Efficiency Optimizations
+**Status:** Implemented & Verified
+
+### Requirements
+- Add a `PATH` executable hash cache (`cmdHash` + `hash [-r]` built-in) in `src/main.cpp`, automatically invalidated whenever `PATH` changes, and replace `std::stringstream` splitting in `findExecutable` with zero-copy `std::string_view` scanning.
+- Replace eager directory-collection + `std::set` double-matching in `expandGlobForFilesystem` with direct component-by-component `matchComponent()` traversal over the filesystem.
+- Optimize `applyChildRedirections` heredoc writes: write bodies `<= 4096` bytes directly into `hdPipe[1]` without calling `fork()`, and only fork a writer process for larger bodies.
+- Eliminate the `std::to_string` / `std::stoul` index-string roundtrip when splitting `rawTokens` into command list items in `executeCommandString`.
+- Remove `std::unitbuf` from `std::cout` / `std::cerr` and flush explicitly before prompts, `fork()`, and `_exit()`.
+- Build and verify end-to-end in WSL (`hash`, `hash -r`, globbing, small/large heredocs, and regressions).

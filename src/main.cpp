@@ -24,6 +24,7 @@
 #include <string_view>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -35,7 +36,7 @@ namespace
 const std::unordered_set<std::string> &builtinSet()
 {
   static const std::unordered_set<std::string> kBuiltins = {
-      "echo", "exit", "type", "pwd", "cd", "unset", "history", "export", "jobs", "fg", "bg"};
+      "echo", "exit", "type", "pwd", "cd", "unset", "history", "export", "jobs", "fg", "bg", "hash"};
   return kBuiltins;
 }
 
@@ -44,7 +45,7 @@ bool isBuiltin(const std::string &command)
   return builtinSet().contains(command);
 }
 
-std::string findExecutable(const std::string &command, const std::string &pathEnv)
+std::string findExecutable(std::string_view command, std::string_view pathEnv)
 {
   if (command.empty())
   {
@@ -52,13 +53,14 @@ std::string findExecutable(const std::string &command, const std::string &pathEn
   }
 
   std::error_code ec;
-  if (command.find('/') != std::string::npos)
+  if (command.find('/') != std::string_view::npos)
   {
-    if (std::filesystem::exists(command, ec) &&
-        !std::filesystem::is_directory(command, ec) &&
-        access(command.c_str(), X_OK) == 0)
+    std::string cmdStr(command);
+    if (std::filesystem::exists(cmdStr, ec) &&
+        !std::filesystem::is_directory(cmdStr, ec) &&
+        access(cmdStr.c_str(), X_OK) == 0)
     {
-      return command;
+      return cmdStr;
     }
     return "";
   }
@@ -68,11 +70,14 @@ std::string findExecutable(const std::string &command, const std::string &pathEn
     return "";
   }
 
-  std::stringstream ss(pathEnv);
-  std::string token;
-  while (std::getline(ss, token, ':'))
+  size_t start = 0;
+  while (start <= pathEnv.size())
   {
-    std::filesystem::path dir = token.empty() ? std::filesystem::path(".") : std::filesystem::path(token);
+    size_t colon = pathEnv.find(':', start);
+    std::string_view seg = (colon == std::string_view::npos)
+                               ? pathEnv.substr(start)
+                               : pathEnv.substr(start, colon - start);
+    std::filesystem::path dir = seg.empty() ? std::filesystem::path(".") : std::filesystem::path(seg);
     std::filesystem::path executablePath = dir / command;
 
     if (std::filesystem::exists(executablePath, ec) &&
@@ -81,6 +86,12 @@ std::string findExecutable(const std::string &command, const std::string &pathEn
     {
       return executablePath.string();
     }
+
+    if (colon == std::string_view::npos)
+    {
+      break;
+    }
+    start = colon + 1;
   }
 
   return "";
@@ -123,14 +134,21 @@ bool hasGlobMeta(std::string_view s)
 std::vector<std::string> expandGlobForFilesystem(std::string_view pattern)
 {
   bool isAbs = pattern.starts_with('/');
-  auto parts = splitPathComponents(isAbs ? pattern.substr(1) : pattern);
+  bool trailingSlash = pattern.size() > 1 && pattern.ends_with('/');
+  std::string_view trimmed = isAbs ? pattern.substr(1) : pattern;
+  if (trailingSlash && !trimmed.empty())
+  {
+    trimmed.remove_suffix(1);
+  }
+
+  auto parts = splitPathComponents(trimmed);
   if (parts.empty())
   {
     return {unescapeGlobPattern(pattern)};
   }
 
   std::vector<std::string> bases = {isAbs ? "/" : ""};
-  std::vector<std::string> candidates;
+  std::vector<std::string> matches;
   std::error_code ec;
 
   for (size_t idx = 0; idx < parts.size(); ++idx)
@@ -150,7 +168,10 @@ std::vector<std::string> expandGlobForFilesystem(std::string_view pattern)
         {
           if (isLast)
           {
-            candidates.push_back(next);
+            if (!trailingSlash || std::filesystem::is_directory(p, ec))
+            {
+              matches.push_back(trailingSlash ? (next + "/") : next);
+            }
           }
           else if (std::filesystem::is_directory(p, ec))
           {
@@ -171,10 +192,17 @@ std::vector<std::string> expandGlobForFilesystem(std::string_view pattern)
         for (const auto &entry : std::filesystem::directory_iterator(dirPath, ec))
         {
           std::string name = entry.path().filename().string();
+          if (!matchComponent(comp, name))
+          {
+            continue;
+          }
           std::string full = base.empty() ? name : (base == "/" ? "/" + name : base + "/" + name);
           if (isLast)
           {
-            candidates.push_back(full);
+            if (!trailingSlash || entry.is_directory(ec))
+            {
+              matches.push_back(trailingSlash ? (full + "/") : full);
+            }
           }
           else if (entry.is_directory(ec))
           {
@@ -191,17 +219,16 @@ std::vector<std::string> expandGlobForFilesystem(std::string_view pattern)
     }
   }
 
-  if (candidates.empty())
+  if (matches.empty())
   {
     return {unescapeGlobPattern(pattern)};
   }
 
-  auto matches = expandGlob(pattern, candidates);
-  if (matches.size() == 1 && matches[0] == pattern &&
-      std::find(candidates.begin(), candidates.end(), matches[0]) == candidates.end())
-  {
-    return {unescapeGlobPattern(pattern)};
-  }
+  std::sort(matches.begin(), matches.end(), [](const std::string &a, const std::string &b) {
+    return std::lexicographical_compare(
+        a.begin(), a.end(), b.begin(), b.end(),
+        [](unsigned char ca, unsigned char cb) { return ca < cb; });
+  });
   return matches;
 }
 
@@ -372,7 +399,46 @@ struct RuntimeContext
   JobTable &jobs;
   bool isInteractive = false;
   pid_t shellPgid = 0;
+  std::unordered_map<std::string, std::string> cmdHash;
+  std::string cachedPathEnv;
 };
+
+void syncHashCache(RuntimeContext &ctx)
+{
+  std::string curPath;
+  if (auto it = ctx.vars.find("PATH"); it != ctx.vars.end())
+  {
+    curPath = it->second;
+  }
+  if (curPath != ctx.cachedPathEnv)
+  {
+    ctx.cmdHash.clear();
+    ctx.cachedPathEnv = std::move(curPath);
+  }
+}
+
+std::string resolveCommandCached(const std::string &cmd, RuntimeContext &ctx)
+{
+  if (cmd.find('/') != std::string::npos)
+  {
+    return findExecutable(cmd, "");
+  }
+  syncHashCache(ctx);
+  if (auto it = ctx.cmdHash.find(cmd); it != ctx.cmdHash.end())
+  {
+    if (access(it->second.c_str(), X_OK) == 0)
+    {
+      return it->second;
+    }
+    ctx.cmdHash.erase(it);
+  }
+  std::string resolved = findExecutable(cmd, ctx.cachedPathEnv);
+  if (!resolved.empty())
+  {
+    ctx.cmdHash.emplace(cmd, resolved);
+  }
+  return resolved;
+}
 
 std::string formatRawCommand(const std::vector<RawToken> &rawTokens)
 {
@@ -768,6 +834,67 @@ bool runShellBuiltin(
     return true;
   }
 
+  if (cmd == "hash")
+  {
+    syncHashCache(ctx);
+    if (args.size() == 1)
+    {
+      if (ctx.cmdHash.empty())
+      {
+        out << "hash: hash table empty\n";
+      }
+      else
+      {
+        std::vector<std::string> keys;
+        keys.reserve(ctx.cmdHash.size());
+        for (const auto &[k, _] : ctx.cmdHash)
+        {
+          keys.push_back(k);
+        }
+        std::sort(keys.begin(), keys.end());
+        for (const std::string &k : keys)
+        {
+          out << k << " -> " << ctx.cmdHash.at(k) << '\n';
+        }
+      }
+      state.lastStatus = 0;
+      return true;
+    }
+
+    size_t startIdx = 1;
+    if (args[1] == "-r")
+    {
+      ctx.cmdHash.clear();
+      if (args.size() == 2)
+      {
+        state.lastStatus = 0;
+        return true;
+      }
+      startIdx = 2;
+    }
+
+    int status = 0;
+    for (size_t i = startIdx; i < args.size(); ++i)
+    {
+      if (isBuiltin(args[i]))
+      {
+        continue;
+      }
+      std::string resolved = findExecutable(args[i], ctx.cachedPathEnv);
+      if (resolved.empty())
+      {
+        err << "hash: " << args[i] << ": not found\n";
+        status = 1;
+      }
+      else
+      {
+        ctx.cmdHash[args[i]] = std::move(resolved);
+      }
+    }
+    state.lastStatus = status;
+    return true;
+  }
+
   if (cmd == "fg")
   {
     std::string_view spec = (args.size() >= 2) ? std::string_view(args[1]) : std::string_view{};
@@ -871,31 +998,62 @@ bool applyChildRedirections(
         std::cerr << "pipe: " << std::strerror(errno) << '\n';
         return false;
       }
-      pid_t writerPid = fork();
-      if (writerPid < 0)
+      if (body.size() <= 4096)
       {
-        std::cerr << "fork: " << std::strerror(errno) << '\n';
-        close(hdPipe[0]);
-        close(hdPipe[1]);
-        return false;
-      }
-      if (writerPid == 0)
-      {
-        close(hdPipe[0]);
         size_t written = 0;
         while (written < body.size())
         {
           ssize_t n = write(hdPipe[1], body.data() + written, body.size() - written);
-          if (n <= 0)
+          if (n > 0)
+          {
+            written += static_cast<size_t>(n);
+          }
+          else if (n < 0 && errno == EINTR)
+          {
+            continue;
+          }
+          else
           {
             break;
           }
-          written += static_cast<size_t>(n);
         }
         close(hdPipe[1]);
-        _exit(0);
       }
-      close(hdPipe[1]);
+      else
+      {
+        pid_t writerPid = fork();
+        if (writerPid < 0)
+        {
+          std::cerr << "fork: " << std::strerror(errno) << '\n';
+          close(hdPipe[0]);
+          close(hdPipe[1]);
+          return false;
+        }
+        if (writerPid == 0)
+        {
+          close(hdPipe[0]);
+          size_t written = 0;
+          while (written < body.size())
+          {
+            ssize_t n = write(hdPipe[1], body.data() + written, body.size() - written);
+            if (n > 0)
+            {
+              written += static_cast<size_t>(n);
+            }
+            else if (n < 0 && errno == EINTR)
+            {
+              continue;
+            }
+            else
+            {
+              break;
+            }
+          }
+          close(hdPipe[1]);
+          _exit(0);
+        }
+        close(hdPipe[1]);
+      }
       if (hdPipe[0] != r.fd)
       {
         if (dup2(hdPipe[0], r.fd) < 0)
@@ -965,6 +1123,9 @@ std::string runPosixCommandSubstitution(
     return "";
   }
 
+  std::cout.flush();
+  std::cerr.flush();
+
   pid_t pid = fork();
   if (pid < 0)
   {
@@ -989,7 +1150,8 @@ std::string runPosixCommandSubstitution(
     VarTable subVars = ctx.vars;
     std::unordered_set<std::string> subExported = ctx.exportedVars;
     JobTable subJobs;
-    RuntimeContext subCtx{subState, subVars, subExported, ctx.history, subJobs, false, getpid()};
+    RuntimeContext subCtx{
+        subState, subVars, subExported, ctx.history, subJobs, false, getpid(), ctx.cmdHash, ctx.cachedPathEnv};
 
     int rc = executeCommandString(innerCmd, subCtx, nullptr);
     std::cout.flush();
@@ -1235,13 +1397,40 @@ int executePipelineItem(
     pathEnv = it->second;
   }
 
+  std::vector<std::string> stageResolvedExecs(n);
+  std::vector<bool> stageHasPathPrefix(n, false);
+  for (size_t i = 0; i < n; ++i)
+  {
+    for (const auto &[k, _] : stagePrefixAssigns[i])
+    {
+      if (k == "PATH")
+      {
+        stageHasPathPrefix[i] = true;
+        break;
+      }
+    }
+    if (!stages[i].args.empty() &&
+        !isBuiltin(stages[i].args[0]) &&
+        !allPreExpansionAssignments(stages[i].args, stageAssignFlags[i]) &&
+        !stageHasPathPrefix[i])
+    {
+      stageResolvedExecs[i] = resolveCommandCached(stages[i].args[0], ctx);
+    }
+  }
+
   std::vector<pid_t> pids;
   pids.reserve(n);
   pid_t pgid = 0;
 
+  std::cout.flush();
+  std::cerr.flush();
+
   for (size_t i = 0; i < n; ++i)
   {
-    pid_t pid = fork();
+    std::cout.flush();
+  std::cerr.flush();
+
+  pid_t pid = fork();
     if (pid < 0)
     {
       std::cerr << "fork: " << std::strerror(errno) << '\n';
@@ -1324,10 +1513,13 @@ int executePipelineItem(
         _exit(state.shouldExit ? state.exitCode : state.lastStatus);
       }
 
-      std::string executable = findExecutable(args[0], pathEnv);
+      std::string executable = stageHasPathPrefix[i]
+                                   ? findExecutable(args[0], pathEnv)
+                                   : stageResolvedExecs[i];
       if (executable.empty())
       {
         std::cerr << args[0] << ": command not found\n";
+        std::cerr.flush();
         _exit(127);
       }
 
@@ -1341,6 +1533,7 @@ int executePipelineItem(
 
       execvp(executable.c_str(), argv.data());
       std::cerr << args[0] << ": " << std::strerror(errno) << '\n';
+      std::cerr.flush();
       _exit(127);
     }
 
@@ -1463,32 +1656,45 @@ int executeCommandString(
 
   for (const BgSegment &seg : segments)
   {
-    std::vector<Token> listTokens;
-    listTokens.reserve(seg.tokens.size());
+    struct ListSlice
+    {
+      size_t begin;
+      size_t end;
+      ListConnector nextConnector;
+    };
+    std::vector<ListSlice> slices;
+    size_t curBegin = 0;
     for (size_t i = 0; i < seg.tokens.size(); ++i)
     {
-      TokenKind k = isListConnector(seg.tokens[i].kind) ? seg.tokens[i].kind : TokenKind::Word;
-      listTokens.push_back({k, std::to_string(i), false});
+      if (isListConnector(seg.tokens[i].kind))
+      {
+        if (i == curBegin)
+        {
+          std::cerr << "syntax error near unexpected token `" << seg.tokens[i].raw << "'\n";
+          state.lastStatus = 2;
+          return 2;
+        }
+        slices.push_back({curBegin, i, toListConnector(seg.tokens[i].kind)});
+        curBegin = i + 1;
+      }
     }
-
-    auto listRes = parseCommandList(listTokens);
-    if (!listRes.ok)
+    if (curBegin < seg.tokens.size())
     {
-      std::cerr << listRes.error << '\n';
+      slices.push_back({curBegin, seg.tokens.size(), ListConnector::None});
+    }
+    else if (!slices.empty() && slices.back().nextConnector != ListConnector::Semi)
+    {
+      std::cerr << "syntax error near unexpected token `newline'\n";
       state.lastStatus = 2;
       return 2;
     }
 
     ListConnector prev = ListConnector::Semi;
-    for (const ListItem &item : listRes.items)
+    for (const ListSlice &slice : slices)
     {
-      std::vector<RawToken> itemRaw;
-      itemRaw.reserve(item.words.size());
-      for (const std::string &idxStr : item.words)
-      {
-        size_t idx = std::stoul(idxStr);
-        itemRaw.push_back(seg.tokens[idx]);
-      }
+      std::vector<RawToken> itemRaw(
+          seg.tokens.begin() + static_cast<std::vector<RawToken>::difference_type>(slice.begin),
+          seg.tokens.begin() + static_cast<std::vector<RawToken>::difference_type>(slice.end));
 
       bool shouldRun = (prev == ListConnector::Semi) ||
                        (prev == ListConnector::And && state.lastStatus == 0) ||
@@ -1508,7 +1714,7 @@ int executeCommandString(
         hereDocCursor += countHereDocsInRaw(itemRaw);
       }
 
-      prev = item.nextConnector;
+      prev = slice.nextConnector;
     }
 
     if (state.shouldExit)
@@ -1524,9 +1730,6 @@ int executeCommandString(
 
 int main()
 {
-  std::cout << std::unitbuf;
-  std::cerr << std::unitbuf;
-
   bool isInteractive = (isatty(STDIN_FILENO) == 1);
   pid_t shellPgid = getpid();
   if (isInteractive)
@@ -1575,13 +1778,20 @@ int main()
 
   HistoryList history;
   JobTable jobs;
-  RuntimeContext ctx{state, vars, exportedVars, history, jobs, isInteractive, shellPgid};
+  std::string initialPath;
+  if (auto it = vars.find("PATH"); it != vars.end())
+  {
+    initialPath = it->second;
+  }
+  RuntimeContext ctx{state, vars, exportedVars, history, jobs, isInteractive, shellPgid, {}, std::move(initialPath)};
 
   while (!state.shouldExit)
   {
     reapBackgroundJobs(jobs);
     jobs.reportDone(std::cout);
     std::cout << "$ ";
+    std::cout.flush();
+    std::cerr.flush();
 
     std::string line;
     if (!std::getline(std::cin, line))
