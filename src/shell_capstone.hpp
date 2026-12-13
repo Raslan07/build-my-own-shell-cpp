@@ -1,5 +1,6 @@
 #pragma once
 
+#include "arithmetic.hpp"
 #include "builtins.hpp"
 #include "cmdsub.hpp"
 #include "expand.hpp"
@@ -347,9 +348,41 @@ inline bool expandWordToWords(
     }
   };
 
+  auto evalArithSub = [&](std::string_view rawExpr, std::string &valOut) -> bool {
+    std::vector<LexedWord> exprWords;
+    if (!expandWordToWords(rawExpr, vars, lastStatus, false, exprWords, err, cmdRunner))
+    {
+      return false;
+    }
+    std::string expandedExpr;
+    for (size_t k = 0; k < exprWords.size(); ++k)
+    {
+      if (k > 0) expandedExpr += ' ';
+      expandedExpr += exprWords[k].text;
+    }
+    ArithResult ares = evalArithmetic(expandedExpr, vars);
+    if (!ares.ok)
+    {
+      err = ares.error;
+      return false;
+    }
+    valOut = std::to_string(ares.value);
+    return true;
+  };
+
   for (size_t i = 0; i < raw.size(); ++i)
   {
     char c = raw[i];
+    if (i == 0 && c == '~' && (raw.size() == 1 || raw[1] == '/'))
+    {
+      auto homeIt = vars.find("HOME");
+      if (homeIt != vars.end())
+      {
+        appendLiteralToWord(cur, homeIt->second);
+        hasAny = true;
+        continue;
+      }
+    }
     if (inSingle)
     {
       if (c == '\'') { inSingle = false; }
@@ -383,6 +416,22 @@ inline bool expandWordToWords(
         }
         else if (i + 1 < raw.size() && raw[i + 1] == '(')
         {
+          if (i + 2 < raw.size() && raw[i + 2] == '(')
+          {
+            auto innerClose = findMatchingParen(raw, i + 2);
+            if (innerClose.has_value() && *innerClose + 1 < raw.size() && raw[*innerClose + 1] == ')')
+            {
+              if (!evalArithSub(raw.substr(i + 3, *innerClose - (i + 3)), val))
+              {
+                return false;
+              }
+              i = *innerClose + 1;
+              appendLiteralToWord(cur, val);
+              cur.hadQuotes = true;
+              hasAny = true;
+              continue;
+            }
+          }
           auto closePos = findMatchingParen(raw, i + 1);
           if (!closePos.has_value()) { err = "unterminated command substitution"; return false; }
           val = runCmdSub(raw.substr(i + 2, *closePos - (i + 2)), cmdRunner);
@@ -453,6 +502,20 @@ inline bool expandWordToWords(
       }
       else if (i + 1 < raw.size() && raw[i + 1] == '(')
       {
+        if (i + 2 < raw.size() && raw[i + 2] == '(')
+        {
+          auto innerClose = findMatchingParen(raw, i + 2);
+          if (innerClose.has_value() && *innerClose + 1 < raw.size() && raw[*innerClose + 1] == ')')
+          {
+            if (!evalArithSub(raw.substr(i + 3, *innerClose - (i + 3)), val))
+            {
+              return false;
+            }
+            i = *innerClose + 1;
+            appendUnquotedVal(val);
+            continue;
+          }
+        }
         auto closePos = findMatchingParen(raw, i + 1);
         if (!closePos.has_value()) { err = "unterminated command substitution"; return false; }
         val = runCmdSub(raw.substr(i + 2, *closePos - (i + 2)), cmdRunner);

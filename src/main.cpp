@@ -1,3 +1,5 @@
+#include "arithmetic.hpp"
+#include "braces.hpp"
 #include "builtins.hpp"
 #include "expand.hpp"
 #include "glob.hpp"
@@ -38,7 +40,8 @@ const std::unordered_set<std::string> &builtinSet()
 {
   static const std::unordered_set<std::string> kBuiltins = {
       "echo", "exit", "type", "pwd", "cd", "unset", "history", "export",
-      "jobs", "fg", "bg", "hash", "alias", "unalias", "source", ".", "eval", "exec"};
+      "jobs", "fg", "bg", "hash", "alias", "unalias", "source", ".", "eval", "exec",
+      "true", "false", "test", "[", "read", "trap", "shift", "kill", "wait"};
   return kBuiltins;
 }
 
@@ -404,6 +407,11 @@ struct RuntimeContext
   std::unordered_map<std::string, std::string> cmdHash;
   std::string cachedPathEnv;
   std::unordered_map<std::string, std::string> aliases;
+  std::string shellName = "shell";
+  std::vector<std::string> positionalArgs;
+  pid_t shellPid = 0;
+  std::unordered_map<int, std::string> traps;
+  bool stdinRedirected = false;
 };
 
 void syncHashCache(RuntimeContext &ctx)
@@ -609,6 +617,213 @@ int executeCommandString(
     std::string_view input,
     RuntimeContext &ctx,
     std::istream *heredocStream);
+
+std::optional<int> parseSignalSpec(std::string_view sig)
+{
+  if (sig.starts_with("SIG") || sig.starts_with("sig"))
+  {
+    sig.remove_prefix(3);
+  }
+  if (sig == "EXIT" || sig == "0") return 0;
+  if (sig == "HUP" || sig == "1") return SIGHUP;
+  if (sig == "INT" || sig == "2") return SIGINT;
+  if (sig == "QUIT" || sig == "3") return SIGQUIT;
+  if (sig == "KILL" || sig == "9") return SIGKILL;
+  if (sig == "USR1" || sig == "10") return SIGUSR1;
+  if (sig == "USR2" || sig == "12") return SIGUSR2;
+  if (sig == "PIPE" || sig == "13") return SIGPIPE;
+  if (sig == "ALRM" || sig == "14") return SIGALRM;
+  if (sig == "TERM" || sig == "15") return SIGTERM;
+  if (sig == "CONT" || sig == "18") return SIGCONT;
+  if (sig == "STOP" || sig == "19") return SIGSTOP;
+  if (sig == "TSTP" || sig == "20") return SIGTSTP;
+
+  int num = -1;
+  auto [ptr, ec] = std::from_chars(sig.data(), sig.data() + sig.size(), num);
+  if (ec == std::errc{} && ptr == sig.data() + sig.size() && num >= 0)
+  {
+    return num;
+  }
+  return std::nullopt;
+}
+
+std::string signalNameFor(int sig)
+{
+  switch (sig)
+  {
+  case 0: return "EXIT";
+  case SIGHUP: return "HUP";
+  case SIGINT: return "INT";
+  case SIGQUIT: return "QUIT";
+  case SIGKILL: return "KILL";
+  case SIGUSR1: return "USR1";
+  case SIGUSR2: return "USR2";
+  case SIGPIPE: return "PIPE";
+  case SIGTERM: return "TERM";
+  default: return std::to_string(sig);
+  }
+}
+
+class TestEvaluator
+{
+public:
+  TestEvaluator(const std::vector<std::string> &args, std::ostream &err)
+      : args_(args), err_(err) {}
+
+  int run()
+  {
+    if (args_.empty())
+    {
+      return 1;
+    }
+    bool res = parseOr();
+    if (syntaxErr_)
+    {
+      return 2;
+    }
+    if (pos_ < args_.size())
+    {
+      err_ << "test: `" << args_[pos_] << "': unexpected argument\n";
+      return 2;
+    }
+    return res ? 0 : 1;
+  }
+
+private:
+  bool parseOr()
+  {
+    bool val = parseAnd();
+    while (!syntaxErr_ && pos_ < args_.size() && args_[pos_] == "-o")
+    {
+      ++pos_;
+      bool rhs = parseAnd();
+      val = val || rhs;
+    }
+    return val;
+  }
+
+  bool parseAnd()
+  {
+    bool val = parseNot();
+    while (!syntaxErr_ && pos_ < args_.size() && args_[pos_] == "-a")
+    {
+      ++pos_;
+      bool rhs = parseNot();
+      val = val && rhs;
+    }
+    return val;
+  }
+
+  bool parseNot()
+  {
+    if (pos_ < args_.size() && args_[pos_] == "!")
+    {
+      ++pos_;
+      return !parseNot();
+    }
+    return parsePrimary();
+  }
+
+  bool parsePrimary()
+  {
+    if (pos_ >= args_.size())
+    {
+      err_ << "test: argument expected\n";
+      syntaxErr_ = true;
+      return false;
+    }
+
+    if (args_[pos_] == "(")
+    {
+      ++pos_;
+      bool val = parseOr();
+      if (!syntaxErr_)
+      {
+        if (pos_ >= args_.size() || args_[pos_] != ")")
+        {
+          err_ << "test: `)' expected\n";
+          syntaxErr_ = true;
+          return false;
+        }
+        ++pos_;
+      }
+      return val;
+    }
+
+    // Check binary operators (need at least 3 remaining tokens).
+    if (pos_ + 2 < args_.size())
+    {
+      const std::string &lhs = args_[pos_];
+      const std::string &op = args_[pos_ + 1];
+      const std::string &rhs = args_[pos_ + 2];
+
+      if (op == "=" || op == "==")
+      {
+        pos_ += 3;
+        return lhs == rhs;
+      }
+      if (op == "!=")
+      {
+        pos_ += 3;
+        return lhs != rhs;
+      }
+      if (op == "-eq" || op == "-ne" || op == "-lt" || op == "-le" || op == "-gt" || op == "-ge")
+      {
+        long long a = 0;
+        long long b = 0;
+        auto [pa, eca] = std::from_chars(lhs.data(), lhs.data() + lhs.size(), a);
+        auto [pb, ecb] = std::from_chars(rhs.data(), rhs.data() + rhs.size(), b);
+        if (eca != std::errc{} || pa != lhs.data() + lhs.size())
+        {
+          err_ << "test: " << lhs << ": integer expression expected\n";
+          syntaxErr_ = true;
+          return false;
+        }
+        if (ecb != std::errc{} || pb != rhs.data() + rhs.size())
+        {
+          err_ << "test: " << rhs << ": integer expression expected\n";
+          syntaxErr_ = true;
+          return false;
+        }
+        pos_ += 3;
+        if (op == "-eq") return a == b;
+        if (op == "-ne") return a != b;
+        if (op == "-lt") return a < b;
+        if (op == "-le") return a <= b;
+        if (op == "-gt") return a > b;
+        return a >= b;
+      }
+    }
+
+    // Check unary operators (need at least 2 remaining tokens).
+    const std::string &tok = args_[pos_];
+    if (pos_ + 1 < args_.size() &&
+        (tok == "-e" || tok == "-f" || tok == "-d" || tok == "-r" ||
+         tok == "-w" || tok == "-x" || tok == "-s" || tok == "-z" || tok == "-n"))
+    {
+      const std::string &val = args_[pos_ + 1];
+      pos_ += 2;
+      std::error_code ec;
+      if (tok == "-z") return val.empty();
+      if (tok == "-n") return !val.empty();
+      if (tok == "-e") return std::filesystem::exists(val, ec);
+      if (tok == "-f") return std::filesystem::is_regular_file(val, ec);
+      if (tok == "-d") return std::filesystem::is_directory(val, ec);
+      if (tok == "-s") return std::filesystem::exists(val, ec) && !std::filesystem::is_directory(val, ec) && std::filesystem::file_size(val, ec) > 0;
+      if (tok == "-r") return access(val.c_str(), R_OK) == 0;
+      if (tok == "-w") return access(val.c_str(), W_OK) == 0;
+      if (tok == "-x") return access(val.c_str(), X_OK) == 0;
+    }
+
+    ++pos_;
+    return !tok.empty();
+  }
+
+  const std::vector<std::string> &args_;
+  std::ostream &err_;
+  size_t pos_ = 0;
+  bool syntaxErr_ = false;
+};
 
 bool runShellBuiltin(
     const std::vector<std::string> &args,
@@ -1125,6 +1340,458 @@ bool runShellBuiltin(
     return true;
   }
 
+  if (cmd == "true")
+  {
+    state.lastStatus = 0;
+    return true;
+  }
+
+  if (cmd == "false")
+  {
+    state.lastStatus = 1;
+    return true;
+  }
+
+  if (cmd == "shift")
+  {
+    size_t n = 1;
+    if (args.size() > 2)
+    {
+      err << "shift: too many arguments\n";
+      state.lastStatus = 1;
+      return true;
+    }
+    if (args.size() == 2)
+    {
+      long long v = 0;
+      auto [ptr, ec] = std::from_chars(args[1].data(), args[1].data() + args[1].size(), v);
+      if (ec != std::errc{} || ptr != args[1].data() + args[1].size() || v < 0)
+      {
+        err << "shift: " << args[1] << ": numeric argument required\n";
+        state.lastStatus = 1;
+        return true;
+      }
+      n = static_cast<size_t>(v);
+    }
+    if (n > ctx.positionalArgs.size())
+    {
+      err << "shift: shift count out of range\n";
+      state.lastStatus = 1;
+      return true;
+    }
+    ctx.positionalArgs.erase(
+        ctx.positionalArgs.begin(),
+        ctx.positionalArgs.begin() + static_cast<std::vector<std::string>::difference_type>(n));
+    state.lastStatus = 0;
+    return true;
+  }
+
+  if (cmd == "test" || cmd == "[")
+  {
+    std::vector<std::string> targs;
+    if (cmd == "[")
+    {
+      if (args.size() < 2 || args.back() != "]")
+      {
+        err << "[: missing `]'\n";
+        state.lastStatus = 2;
+        return true;
+      }
+      targs.assign(args.begin() + 1, args.end() - 1);
+    }
+    else
+    {
+      targs.assign(args.begin() + 1, args.end());
+    }
+    TestEvaluator ev(targs, err);
+    state.lastStatus = ev.run();
+    return true;
+  }
+
+  if (cmd == "read")
+  {
+    bool rawMode = false;
+    std::string prompt;
+    std::vector<std::string> varNames;
+    for (size_t i = 1; i < args.size(); ++i)
+    {
+      if (args[i] == "-r" && varNames.empty())
+      {
+        rawMode = true;
+      }
+      else if (args[i] == "-p" && i + 1 < args.size() && varNames.empty())
+      {
+        prompt = args[++i];
+      }
+      else
+      {
+        varNames.push_back(args[i]);
+      }
+    }
+    if (varNames.empty())
+    {
+      varNames.push_back("REPLY");
+    }
+    if (!prompt.empty())
+    {
+      err << prompt;
+      err.flush();
+    }
+
+    auto readLineRawOrStdin = [&](std::string &outLine) -> bool {
+      if (!ctx.stdinRedirected)
+      {
+        return static_cast<bool>(std::getline(std::cin, outLine));
+      }
+      outLine.clear();
+      char ch = 0;
+      bool gotAny = false;
+      while (true)
+      {
+        ssize_t n = ::read(STDIN_FILENO, &ch, 1);
+        if (n > 0)
+        {
+          gotAny = true;
+          if (ch == '\n')
+          {
+            break;
+          }
+          outLine += ch;
+        }
+        else if (n == 0)
+        {
+          break;
+        }
+        else if (errno != EINTR)
+        {
+          break;
+        }
+      }
+      return gotAny;
+    };
+
+    std::string line;
+    if (!readLineRawOrStdin(line))
+    {
+      for (const std::string &vn : varNames)
+      {
+        vars[vn] = "";
+      }
+      state.lastStatus = 1;
+      return true;
+    }
+    if (!rawMode)
+    {
+      while (!line.empty() && line.back() == '\\')
+      {
+        line.pop_back();
+        std::string cont;
+        if (!readLineRawOrStdin(cont))
+        {
+          break;
+        }
+        line += cont;
+      }
+    }
+
+    size_t pos = 0;
+    for (size_t k = 0; k < varNames.size(); ++k)
+    {
+      while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t'))
+      {
+        ++pos;
+      }
+      if (k + 1 == varNames.size())
+      {
+        size_t end = line.size();
+        while (end > pos && (line[end - 1] == ' ' || line[end - 1] == '\t'))
+        {
+          --end;
+        }
+        vars[varNames[k]] = line.substr(pos, end - pos);
+      }
+      else
+      {
+        size_t start = pos;
+        while (pos < line.size() && line[pos] != ' ' && line[pos] != '\t')
+        {
+          ++pos;
+        }
+        vars[varNames[k]] = line.substr(start, pos - start);
+      }
+    }
+    state.lastStatus = 0;
+    return true;
+  }
+
+  if (cmd == "trap")
+  {
+    if (args.size() == 1 || (args.size() == 2 && args[1] == "-p"))
+    {
+      for (const auto &[sig, handler] : ctx.traps)
+      {
+        out << "trap -- '" << handler << "' " << signalNameFor(sig) << '\n';
+      }
+      state.lastStatus = 0;
+      return true;
+    }
+    if (args[1] == "-l")
+    {
+      out << "1) SIGHUP 2) SIGINT 3) SIGQUIT 9) SIGKILL 10) SIGUSR1 12) SIGUSR2 15) SIGTERM\n";
+      state.lastStatus = 0;
+      return true;
+    }
+
+    int status = 0;
+    if (args.size() == 2)
+    {
+      auto sigOpt = parseSignalSpec(args[1]);
+      if (!sigOpt.has_value())
+      {
+        err << "trap: " << args[1] << ": invalid signal specification\n";
+        state.lastStatus = 1;
+        return true;
+      }
+      ctx.traps.erase(*sigOpt);
+    }
+    else
+    {
+      const std::string &action = args[1];
+      for (size_t i = 2; i < args.size(); ++i)
+      {
+        auto sigOpt = parseSignalSpec(args[i]);
+        if (!sigOpt.has_value())
+        {
+          err << "trap: " << args[i] << ": invalid signal specification\n";
+          status = 1;
+          continue;
+        }
+        int sig = *sigOpt;
+        if (action == "-")
+        {
+          ctx.traps.erase(sig);
+          if (sig > 0 && inParentShell)
+          {
+            std::signal(sig, (ctx.isInteractive && (sig == SIGINT || sig == SIGQUIT || sig == SIGTSTP)) ? SIG_IGN : SIG_DFL);
+          }
+        }
+        else
+        {
+          ctx.traps[sig] = action;
+          if (action.empty() && sig > 0 && inParentShell)
+          {
+            std::signal(sig, SIG_IGN);
+          }
+        }
+      }
+    }
+    state.lastStatus = status;
+    return true;
+  }
+
+  if (cmd == "kill")
+  {
+    int sig = SIGTERM;
+    size_t idx = 1;
+    if (idx < args.size() && args[idx] == "-s" && idx + 1 < args.size())
+    {
+      auto sigOpt = parseSignalSpec(args[idx + 1]);
+      if (!sigOpt.has_value())
+      {
+        err << "kill: " << args[idx + 1] << ": invalid signal specification\n";
+        state.lastStatus = 1;
+        return true;
+      }
+      sig = *sigOpt;
+      idx += 2;
+    }
+    else if (idx < args.size() && args[idx].size() > 1 && args[idx][0] == '-')
+    {
+      auto sigOpt = parseSignalSpec(std::string_view(args[idx]).substr(1));
+      if (!sigOpt.has_value())
+      {
+        err << "kill: " << args[idx] << ": invalid signal specification\n";
+        state.lastStatus = 1;
+        return true;
+      }
+      sig = *sigOpt;
+      ++idx;
+    }
+
+    if (idx >= args.size())
+    {
+      err << "kill: usage: kill [-s sigspec | -sigspec] [pid | jobspec] ...\n";
+      state.lastStatus = 1;
+      return true;
+    }
+
+    int status = 0;
+    for (size_t i = idx; i < args.size(); ++i)
+    {
+      const std::string &target = args[i];
+      if (target.starts_with('%'))
+      {
+        int jid = -1;
+        if (target == "%%" || target == "%+")
+        {
+          for (const auto &[id, _] : ctx.jobs.jobs())
+          {
+            if (ctx.jobs.markerFor(id) == '+') { jid = id; break; }
+          }
+        }
+        else if (target == "%-")
+        {
+          for (const auto &[id, _] : ctx.jobs.jobs())
+          {
+            if (ctx.jobs.markerFor(id) == '-') { jid = id; break; }
+          }
+        }
+        else
+        {
+          std::from_chars(target.data() + 1, target.data() + target.size(), jid);
+        }
+        auto jobOpt = (jid > 0) ? ctx.jobs.get(jid) : std::nullopt;
+        if (!jobOpt.has_value())
+        {
+          err << "kill: " << target << ": no such job\n";
+          status = 1;
+          continue;
+        }
+        if (::kill(-static_cast<pid_t>(jobOpt->pgid), sig) < 0)
+        {
+          err << "kill: " << target << ": " << std::strerror(errno) << '\n';
+          status = 1;
+        }
+      }
+      else
+      {
+        long long pidVal = 0;
+        auto [ptr, ec] = std::from_chars(target.data(), target.data() + target.size(), pidVal);
+        if (ec != std::errc{} || ptr != target.data() + target.size())
+        {
+          err << "kill: " << target << ": arguments must be process or job IDs\n";
+          status = 1;
+          continue;
+        }
+        if (::kill(static_cast<pid_t>(pidVal), sig) < 0)
+        {
+          err << "kill: (" << pidVal << ") - " << std::strerror(errno) << '\n';
+          status = 1;
+        }
+      }
+    }
+    state.lastStatus = status;
+    return true;
+  }
+
+  if (cmd == "wait")
+  {
+    if (args.size() == 1)
+    {
+      std::vector<int> jobIds;
+      for (const auto &[id, job] : ctx.jobs.jobs())
+      {
+        if (job.state == JobState::Running)
+        {
+          jobIds.push_back(id);
+        }
+      }
+      for (int id : jobIds)
+      {
+        auto it = ctx.jobs.mutableJobs().find(id);
+        if (it == ctx.jobs.mutableJobs().end())
+          continue;
+        int code = 0;
+        std::vector<int> pids = it->second.pids;
+        for (size_t k = 0; k < pids.size(); ++k)
+        {
+          int st = 0;
+          pid_t w = -1;
+          do
+          {
+            w = waitpid(static_cast<pid_t>(pids[k]), &st, 0);
+          } while (w < 0 && errno == EINTR);
+          if (w > 0 && k + 1 == pids.size())
+          {
+            if (WIFEXITED(st)) code = WEXITSTATUS(st);
+            else if (WIFSIGNALED(st)) code = 128 + WTERMSIG(st);
+          }
+        }
+        ctx.jobs.finishJob(id, code);
+      }
+      state.lastStatus = 0;
+      return true;
+    }
+
+    int lastWaitStatus = 0;
+    for (size_t i = 1; i < args.size(); ++i)
+    {
+      const std::string &target = args[i];
+      if (target.starts_with('%'))
+      {
+        int jid = -1;
+        std::from_chars(target.data() + 1, target.data() + target.size(), jid);
+        auto it = ctx.jobs.mutableJobs().find(jid);
+        if (it == ctx.jobs.mutableJobs().end())
+        {
+          err << "wait: " << target << ": no such job\n";
+          lastWaitStatus = 127;
+          continue;
+        }
+        int code = 0;
+        std::vector<int> pids = it->second.pids;
+        for (size_t k = 0; k < pids.size(); ++k)
+        {
+          int st = 0;
+          pid_t w = -1;
+          do
+          {
+            w = waitpid(static_cast<pid_t>(pids[k]), &st, 0);
+          } while (w < 0 && errno == EINTR);
+          if (w > 0 && k + 1 == pids.size())
+          {
+            if (WIFEXITED(st)) code = WEXITSTATUS(st);
+            else if (WIFSIGNALED(st)) code = 128 + WTERMSIG(st);
+          }
+        }
+        ctx.jobs.finishJob(jid, code);
+        lastWaitStatus = code;
+      }
+      else
+      {
+        long long pidVal = 0;
+        auto [ptr, ec] = std::from_chars(target.data(), target.data() + target.size(), pidVal);
+        if (ec != std::errc{} || ptr != target.data() + target.size())
+        {
+          err << "wait: `" << target << "': not a pid or valid job spec\n";
+          lastWaitStatus = 2;
+          continue;
+        }
+        int st = 0;
+        pid_t w = -1;
+        do
+        {
+          w = waitpid(static_cast<pid_t>(pidVal), &st, 0);
+        } while (w < 0 && errno == EINTR);
+        if (w < 0)
+        {
+          lastWaitStatus = 127;
+        }
+        else
+        {
+          if (WIFEXITED(st)) lastWaitStatus = WEXITSTATUS(st);
+          else if (WIFSIGNALED(st)) lastWaitStatus = 128 + WTERMSIG(st);
+          if (auto jidOpt = ctx.jobs.findByPid(static_cast<int>(pidVal)); jidOpt.has_value())
+          {
+            ctx.jobs.finishJob(*jidOpt, lastWaitStatus);
+          }
+        }
+      }
+    }
+    state.lastStatus = lastWaitStatus;
+    return true;
+  }
+
   if (cmd == "fg")
   {
     std::string_view spec = (args.size() >= 2) ? std::string_view(args[1]) : std::string_view{};
@@ -1377,7 +2044,8 @@ std::string runPosixCommandSubstitution(
     JobTable subJobs;
     RuntimeContext subCtx{
         subState, subVars, subExported, ctx.history, subJobs, false, getpid(),
-        ctx.cmdHash, ctx.cachedPathEnv, ctx.aliases};
+        ctx.cmdHash, ctx.cachedPathEnv, ctx.aliases,
+        ctx.shellName, ctx.positionalArgs, ctx.shellPid, {}};
 
     int rc = executeCommandString(innerCmd, subCtx, nullptr);
     std::cout.flush();
@@ -1471,6 +2139,212 @@ bool expandAliasesInStage(
     stageRaw.insert(stageRaw.begin(), replacement.begin(), replacement.end());
   }
   return true;
+}
+
+std::string escapeExpandedValue(std::string_view val, bool inDouble)
+{
+  std::string out;
+  out.reserve(val.size());
+  for (char c : val)
+  {
+    if (inDouble)
+    {
+      if (c == '$' || c == '"' || c == '\\' || c == '`')
+      {
+        out += '\\';
+      }
+      out += c;
+    }
+    else
+    {
+      if (c == '$' || c == '"' || c == '\'' || c == '\\' || c == '`')
+      {
+        out += '\\';
+      }
+      out += c;
+    }
+  }
+  return out;
+}
+
+void expandSpecialParams(
+    std::string_view raw,
+    const RuntimeContext &ctx,
+    std::vector<std::string> &outExpandedRaw)
+{
+  if (raw == "\"$@\"")
+  {
+    for (const std::string &arg : ctx.positionalArgs)
+    {
+      outExpandedRaw.push_back("\"" + escapeExpandedValue(arg, true) + "\"");
+    }
+    return;
+  }
+
+  std::string cur;
+  bool inSingle = false;
+  bool inDouble = false;
+
+  for (size_t i = 0; i < raw.size(); ++i)
+  {
+    char c = raw[i];
+    if (inSingle)
+    {
+      cur += c;
+      if (c == '\'')
+      {
+        inSingle = false;
+      }
+      continue;
+    }
+
+    if (inDouble)
+    {
+      if (c == '"')
+      {
+        cur += c;
+        inDouble = false;
+        continue;
+      }
+      if (c == '\\' && i + 1 < raw.size())
+      {
+        cur += c;
+        cur += raw[++i];
+        continue;
+      }
+    }
+    else
+    {
+      if (c == '\'')
+      {
+        cur += c;
+        inSingle = true;
+        continue;
+      }
+      if (c == '"')
+      {
+        cur += c;
+        inDouble = true;
+        continue;
+      }
+      if (c == '\\' && i + 1 < raw.size())
+      {
+        cur += c;
+        cur += raw[++i];
+        continue;
+      }
+    }
+
+    if (c == '`')
+    {
+      auto closePos = findMatchingBacktick(raw, i);
+      if (closePos.has_value())
+      {
+        cur.append(raw.substr(i, *closePos - i + 1));
+        i = *closePos;
+        continue;
+      }
+    }
+
+    if (c == '$' && i + 1 < raw.size())
+    {
+      char next = raw[i + 1];
+      if (next == '(')
+      {
+        auto closePos = findMatchingParen(raw, i + 1);
+        if (closePos.has_value())
+        {
+          cur.append(raw.substr(i, *closePos - i + 1));
+          i = *closePos;
+          continue;
+        }
+      }
+      if (next == '$')
+      {
+        cur += std::to_string(ctx.shellPid);
+        ++i;
+        continue;
+      }
+      if (next == '#')
+      {
+        cur += std::to_string(ctx.positionalArgs.size());
+        ++i;
+        continue;
+      }
+      if (next == '0')
+      {
+        cur += escapeExpandedValue(ctx.shellName, inDouble);
+        ++i;
+        continue;
+      }
+      if (next >= '1' && next <= '9')
+      {
+        size_t idx = static_cast<size_t>(next - '1');
+        if (idx < ctx.positionalArgs.size())
+        {
+          cur += escapeExpandedValue(ctx.positionalArgs[idx], inDouble);
+        }
+        ++i;
+        continue;
+      }
+      if (next == '{')
+      {
+        auto closePos = findMatchingBrace(raw, i + 1);
+        if (closePos.has_value())
+        {
+          std::string_view inner = raw.substr(i + 2, *closePos - (i + 2));
+          if (!inner.empty() && isAllDigits(inner))
+          {
+            size_t idx = 0;
+            auto [ptr, ec] = std::from_chars(inner.data(), inner.data() + inner.size(), idx);
+            if (ec == std::errc{} && ptr == inner.data() + inner.size())
+            {
+              if (idx == 0)
+              {
+                cur += escapeExpandedValue(ctx.shellName, inDouble);
+              }
+              else if (idx - 1 < ctx.positionalArgs.size())
+              {
+                cur += escapeExpandedValue(ctx.positionalArgs[idx - 1], inDouble);
+              }
+              i = *closePos;
+              continue;
+            }
+          }
+        }
+      }
+      if (next == '*' || (next == '@' && (!inDouble || ctx.positionalArgs.size() <= 1)))
+      {
+        for (size_t k = 0; k < ctx.positionalArgs.size(); ++k)
+        {
+          if (k > 0)
+          {
+            cur += ' ';
+          }
+          cur += escapeExpandedValue(ctx.positionalArgs[k], inDouble);
+        }
+        ++i;
+        continue;
+      }
+      if (next == '@' && inDouble && ctx.positionalArgs.size() > 1)
+      {
+        cur += escapeExpandedValue(ctx.positionalArgs[0], true);
+        cur += '"';
+        outExpandedRaw.push_back(std::move(cur));
+        for (size_t k = 1; k + 1 < ctx.positionalArgs.size(); ++k)
+        {
+          outExpandedRaw.push_back("\"" + escapeExpandedValue(ctx.positionalArgs[k], true) + "\"");
+        }
+        cur = "\"" + escapeExpandedValue(ctx.positionalArgs.back(), true);
+        ++i;
+        continue;
+      }
+    }
+
+    cur += c;
+  }
+
+  outExpandedRaw.push_back(std::move(cur));
 }
 
 int executePipelineItem(
@@ -1587,29 +2461,41 @@ int executePipelineItem(
       std::string_view assignRhs;
       bool isAssign = !nextIsRedirTarget && isAssignmentWord(rt.raw, assignName, assignRhs);
 
-      std::vector<LexedWord> expanded;
-      std::string expErr;
-      if (!expandWordToWords(rt.raw, vars, state.lastStatus, !nextIsRedirTarget && !isAssign, expanded, expErr, cmdRunner))
-      {
-        std::cerr << expErr << '\n';
-        return false;
-      }
+      std::vector<std::string> braceWords =
+          (!nextIsRedirTarget && !isAssign) ? expandBraces(rt.raw) : std::vector<std::string>{rt.raw};
 
-      for (LexedWord &w : expanded)
+      for (const std::string &bw : braceWords)
       {
-        if (!nextIsRedirTarget && !isAssign && w.hasUnquotedGlob)
+        std::vector<std::string> specWords;
+        expandSpecialParams(bw, ctx, specWords);
+
+        for (const std::string &sw : specWords)
         {
-          auto matches = expandGlobForFilesystem(w.globPattern);
-          for (std::string &m : matches)
+          std::vector<LexedWord> expanded;
+          std::string expErr;
+          if (!expandWordToWords(sw, vars, state.lastStatus, !nextIsRedirTarget && !isAssign, expanded, expErr, cmdRunner))
           {
-            outTokens.push_back({TokenKind::Word, std::move(m), w.hadQuotes});
-            outAssignFlags.push_back(false);
+            std::cerr << expErr << '\n';
+            return false;
           }
-        }
-        else
-        {
-          outTokens.push_back({TokenKind::Word, std::move(w.text), w.hadQuotes});
-          outAssignFlags.push_back(isAssign);
+
+          for (LexedWord &w : expanded)
+          {
+            if (!nextIsRedirTarget && !isAssign && w.hasUnquotedGlob)
+            {
+              auto matches = expandGlobForFilesystem(w.globPattern);
+              for (std::string &m : matches)
+              {
+                outTokens.push_back({TokenKind::Word, std::move(m), w.hadQuotes});
+                outAssignFlags.push_back(false);
+              }
+            }
+            else
+            {
+              outTokens.push_back({TokenKind::Word, std::move(w.text), w.hadQuotes});
+              outAssignFlags.push_back(isAssign);
+            }
+          }
         }
       }
       nextIsRedirTarget = false;
@@ -1862,17 +2748,72 @@ int executePipelineItem(
     return state.lastStatus;
   }
 
-  // Builtins and assignments run in-shell ONLY when alone, simple, without redirections, without prefix assignments, and in foreground.
+  // Builtins and assignments run in-shell ONLY when alone, simple, without prefix assignments, and in foreground.
   if (n == 1 && !stages[0].isSubshell && !stages[0].isBraceGroup &&
-      stages[0].redirects.empty() && stages[0].prefixAssigns.empty() && !isBackground)
+      stages[0].prefixAssigns.empty() && !isBackground)
   {
-    if (stages[0].args.empty())
+    bool pureAssign = allPreExpansionAssignments(stages[0].args, stages[0].assignFlags);
+    bool isParentBuiltin = !stages[0].args.empty() && (pureAssign || isBuiltin(stages[0].args[0]));
+    if (stages[0].args.empty() && stages[0].redirects.empty())
     {
       return hasCmdSubStatus ? cmdSubStatus : state.lastStatus;
     }
-    bool pureAssign = allPreExpansionAssignments(stages[0].args, stages[0].assignFlags);
-    if (runShellBuiltin(stages[0].args, stages[0].assignFlags, ctx, std::cout, std::cerr, true))
+    if (isParentBuiltin)
     {
+      std::vector<std::pair<int, int>> savedFds;
+      bool prevStdinRedir = ctx.stdinRedirected;
+      if (!stages[0].redirects.empty())
+      {
+        std::unordered_set<int> fdsToSave = {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO};
+        for (const Redirection &r : stages[0].redirects)
+        {
+          fdsToSave.insert(r.fd);
+          if (r.fd == STDIN_FILENO)
+          {
+            ctx.stdinRedirected = true;
+          }
+        }
+        for (int fd : fdsToSave)
+        {
+          savedFds.emplace_back(fd, dup(fd));
+        }
+        if (!applyChildRedirections(stages[0].redirects, stages[0].hereDocs))
+        {
+          for (const auto &[fd, sfd] : savedFds)
+          {
+            if (sfd >= 0)
+            {
+              dup2(sfd, fd);
+              close(sfd);
+            }
+            else
+            {
+              close(fd);
+            }
+          }
+          ctx.stdinRedirected = prevStdinRedir;
+          return 1;
+        }
+      }
+
+      runShellBuiltin(stages[0].args, stages[0].assignFlags, ctx, std::cout, std::cerr, true);
+      std::cout.flush();
+      std::cerr.flush();
+
+      for (const auto &[fd, sfd] : savedFds)
+      {
+        if (sfd >= 0)
+        {
+          dup2(sfd, fd);
+          close(sfd);
+        }
+        else
+        {
+          close(fd);
+        }
+      }
+      ctx.stdinRedirected = prevStdinRedir;
+
       if (pureAssign && hasCmdSubStatus)
       {
         state.lastStatus = cmdSubStatus;
@@ -2277,7 +3218,22 @@ int executeRawTokens(
     }
   }
 
-  return state.shouldExit ? state.exitCode : state.lastStatus;
+  int finalCode = state.shouldExit ? state.exitCode : state.lastStatus;
+  if (auto it = ctx.traps.find(0); it != ctx.traps.end())
+  {
+    std::string exitTrapCmd = std::move(it->second);
+    ctx.traps.erase(it);
+    if (!exitTrapCmd.empty())
+    {
+      state.shouldExit = false;
+      executeCommandString(exitTrapCmd, ctx, nullptr);
+      if (state.shouldExit)
+      {
+        finalCode = state.exitCode;
+      }
+    }
+  }
+  return finalCode;
 }
 
 int executeCommandString(
@@ -2335,8 +3291,18 @@ int executeCommandString(
 
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+  std::string shellName = (argc > 0 && argv != nullptr && argv[0] != nullptr) ? argv[0] : "shell";
+  std::vector<std::string> positionalArgs;
+  for (int i = 1; i < argc; ++i)
+  {
+    if (argv[i] != nullptr)
+    {
+      positionalArgs.emplace_back(argv[i]);
+    }
+  }
+  pid_t shellPid = getpid();
   bool isInteractive = (isatty(STDIN_FILENO) == 1);
   pid_t shellPgid = getpid();
   if (isInteractive)
@@ -2391,7 +3357,8 @@ int main()
     initialPath = it->second;
   }
   RuntimeContext ctx{
-      state, vars, exportedVars, history, jobs, isInteractive, shellPgid, {}, std::move(initialPath), {}};
+      state, vars, exportedVars, history, jobs, isInteractive, shellPgid, {}, std::move(initialPath), {},
+      std::move(shellName), std::move(positionalArgs), shellPid, {}};
 
   while (!state.shouldExit)
   {
@@ -2423,5 +3390,20 @@ int main()
     executeCommandString(histRes.expanded, ctx, &std::cin);
   }
 
-  return state.shouldExit ? state.exitCode : state.lastStatus;
+  int finalCode = state.shouldExit ? state.exitCode : state.lastStatus;
+  if (auto it = ctx.traps.find(0); it != ctx.traps.end())
+  {
+    std::string exitTrapCmd = std::move(it->second);
+    ctx.traps.erase(it);
+    if (!exitTrapCmd.empty())
+    {
+      state.shouldExit = false;
+      executeCommandString(exitTrapCmd, ctx, nullptr);
+      if (state.shouldExit)
+      {
+        finalCode = state.exitCode;
+      }
+    }
+  }
+  return finalCode;
 }

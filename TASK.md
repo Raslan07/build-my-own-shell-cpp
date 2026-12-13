@@ -305,3 +305,15 @@
 - Support `{ ...; }` command groups in `src/main.cpp` (executed in the current shell with saved/restored fds when redirected alone, or forked when inside a pipeline).
 - Add built-ins `alias` / `unalias` (with recursive/cycle-guarded command-word alias expansion), `source` / `.` (executing script files in-shell), `eval` (re-evaluating joined arguments), and `exec` (replacing the shell or permanently applying redirections when no command is given).
 - Build and verify end-to-end in WSL.
+
+---
+
+## Stage: Feature 6 — Arithmetic, Brace & Tilde Expansion, Special Parameters, and Extra Built-ins
+**Status:** Implemented & Verified
+
+### Requirements
+- Add standalone `src/arithmetic.hpp` supporting `$(( ... ))` integer arithmetic (`+`, `-`, `*`, `/`, `%`, unary `+`/`-`/`!`/`~`, comparisons, `&&`/`||`, bitwise `&`/`|`/`^`/`<<`/`>>`, `?:`, `=`, compound `+=`/`-=`/`*=`/`/=`/`%=`, `++`/`--`, parentheses, variable lookup/mutation, and division/modulo-by-zero errors).
+- Add standalone `src/braces.hpp` supporting `{a,b,c}`, `{1..5}`, `{a..e}`, zero-padded `{01..05}`, and nested brace expansion while preserving quoted/escaped braces and `${VAR}`.
+- Update `src/shell_capstone.hpp` (`rawTokenize` & `expandWordToWords`) to handle `$((...))` and unquoted leading `~` / `~/...` tilde expansion.
+- Wire arithmetic, brace expansion, special/positional parameters (`$$`, `$#`, `$@`, `$*`, `$0`, `$1`..`$9`, `${N}`, `shift`), and built-ins (`true`, `false`, `test` / `[ ... ]`, `read [-r] [-p prompt] [var...]`, `trap`, `kill`, `wait`) into `src/main.cpp`.
+- Build and verify with unit tests and WSL end-to-end tests.

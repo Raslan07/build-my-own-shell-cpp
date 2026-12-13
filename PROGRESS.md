@@ -342,3 +342,21 @@
 - Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
 - Ran end-to-end `./build/shell` tests in WSL for `( cd /tmp; ... )` isolation, `( ... ) | wc -l`, `{ ...; } > file`, `{ G_VAR=...; }` in-shell mutation, `alias`/`unalias`, `source`, `eval`, and `exec` redirection + command replacement — all passed.
 - All 15 header test suites compiled and passed with `g++ -std=c++23 -Wall -Wextra -Werror`.
+
+---
+
+## 2026-12-13 — Feature 6: Arithmetic, Brace & Tilde Expansion, Special Parameters, and Extra Built-ins
+
+### Changes Made
+- **[src/arithmetic.hpp](file:///d:/codecrafters-shell-cpp/src/arithmetic.hpp)**: Added recursive-descent integer evaluator `evalArithmetic()` (`$(( ... ))`, operators, `?:`, assignments, `++`/`--`, hex/octal, div/mod-by-0 errors).
+- **[src/braces.hpp](file:///d:/codecrafters-shell-cpp/src/braces.hpp)**: Added `expandBraces()` for nested `{a,b,c}`, `{start..end[..step]}`, zero-padded numeric and char ranges while preserving quotes and `${...}`/`$(...)`/`$((...))`.
+- **[src/shell_capstone.hpp](file:///d:/codecrafters-shell-cpp/src/shell_capstone.hpp)**: Added unquoted `~`/`~/` tilde expansion and `$((...))` arithmetic evaluation inside `rawTokenize()` and `expandWordToWords()`.
+- **[src/main.cpp](file:///d:/codecrafters-shell-cpp/src/main.cpp)**:
+  - Wired `expandBraces()` and `expandSpecialParams()` (`$$`, `$#`, `$0`, `$1`..`$9`, `${N}`, `$*`, `$@`/`"$@"`).
+  - Added `true`, `false`, `shift`, `test`/`[`, `read [-r] [-p]`, `trap` (with one-shot `EXIT` trap cleanup), `kill`, and `wait`, plus parent-shell fd save/restore for single redirected built-ins like `read A B <<EOF`.
+- **[TASK.md](file:///d:/codecrafters-shell-cpp/TASK.md)**: Added and completed Feature 6 requirements.
+
+### Verification
+- Built `./build/shell` cleanly with CMake in WSL (`[100%] Built target shell`).
+- Ran end-to-end `./build/shell` tests in WSL for `$((...))` + div-by-0, `{a,b}_{01..03}`, `~`, `test`/`[`, `read <<EOF`, `wait`, `trap EXIT`, `$#`/`$1`/`"$@"`/`shift` — all passed.
+- All 17 header test suites compiled and passed with `g++ -std=c++23 -Wall -Wextra -Werror`.
